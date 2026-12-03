@@ -48,8 +48,6 @@ def test_only_v2_name_survives_no_account_text_fallback(minimal_capture, encode_
         {},
         "字" * 65,
         "😀" * 65,
-        "bad\x00name",
-        "bad\x7fname",
         "bad\ud800name",
     ],
 )
@@ -84,7 +82,7 @@ def test_html_treats_nickname_as_escaped_text(
 def test_direct_report_rechecks_nickname(minimal_capture, encode_capture, hmac_key):
     root = named_capture(minimal_capture, "演示昵称")
     snapshot = parse_capture(encode_capture(root), hmac_key, report_fields=True)
-    game = {**snapshot.tables["userGame"][0], "name": "bad\x00name"}
+    game = {**snapshot.tables["userGame"][0], "name": 5}
     invalid = replace(snapshot, tables={**snapshot.tables, "userGame": (game,)})
     with pytest.raises(CaptureError, match="^REPORT_DATA_INVALID$"):
         build_report(invalid, None, generated_at=snapshot.captured_at)

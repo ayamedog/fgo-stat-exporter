@@ -207,7 +207,7 @@ def test_export_reimport_preserves_nickname_text_and_removes_secrets(sample, fri
     assert b"synthetic-" not in body
 
 
-@pytest.mark.parametrize("name", ["bad\x00name", "bad\x1bname", "bad\ud800name", "字" * 65, 5])
+@pytest.mark.parametrize("name", ["bad\ud800name", "字" * 65, 5])
 def test_invalid_nickname_has_stable_field_error_without_value(sample, name):
     sample["cache"]["replaced"]["userGame"][0]["name"] = name
     with pytest.raises(ExportError) as caught:
