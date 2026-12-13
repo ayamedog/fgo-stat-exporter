@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -22,8 +23,22 @@ from fgo_local_exporter.local_api import create_app
 from fgo_local_exporter.settings import LocalConfig
 from fgo_local_exporter.statistics import decode_response, export_statistics
 
-__all__ = ["MobileRuntime", "bounded_import"]
+__all__ = ["MobileRuntime", "bounded_import", "sync_system_proxy"]
 _STATIC = Path(__file__).with_name("mobile_static")
+
+
+def sync_system_proxy(proxy_url=None):
+    """将安卓系统 HTTP 代理同步到环境变量，供公开资源和图片下载使用。"""
+    os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+    os.environ["no_proxy"] = "127.0.0.1,localhost"
+    if isinstance(proxy_url, str) and proxy_url.startswith(("http://", "https://")):
+        os.environ["HTTP_PROXY"] = proxy_url
+        os.environ["HTTPS_PROXY"] = proxy_url
+        os.environ["http_proxy"] = proxy_url
+        os.environ["https_proxy"] = proxy_url
+    else:
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            os.environ.pop(key, None)
 
 
 def _packaged_engine_revision(raw):

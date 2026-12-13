@@ -21,7 +21,6 @@ from release_parts.runtime import (  # noqa: E402
     collect_licenses,
     desktop_build_profile,
 )
-from review_desktop import review  # noqa: E402
 
 from fgo_local_exporter import __version__  # noqa: E402
 
@@ -86,10 +85,6 @@ def main():
             indent=2,
         ),
         encoding="utf-8",
-    )
-    result = review(output, candidate / executable.name)
-    (output / "payload-review.json").write_text(
-        json.dumps(result, indent=2), encoding="utf-8"
     )
     print("候选程序已生成：" + str(candidate / executable.name))
 

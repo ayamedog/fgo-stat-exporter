@@ -59,8 +59,14 @@ def profile(r: dict[str, Any]) -> str:
 
 
 def summon(r: dict[str, Any]) -> str:
+    m = r["summon_estimate"]
+    issues = m.get("issues", ())
     s = val(r, "summon_estimate")
     if s is None or s.get("rate_before_guarantee") is None:
+        if "NO_STONE_GACHA_PULLS" in issues:
+            return '<div class="missing">未检测到圣晶石卡池抽卡记录</div>'
+        if m.get("state") == "needs_master_data":
+            return '<div class="missing">主数据暂未覆盖当前五星记录 · 等待资料更新</div>'
         return MISSING
     before = s["rate_before_guarantee"]
     after = s.get("rate_after_guarantee")
@@ -68,7 +74,13 @@ def summon(r: dict[str, Any]) -> str:
         after_label = "—"
     else:
         after_label = f"{after:.2f}%"
-    return f"""<div class="panel summon"><div class="summon-left"><div class="kicker">五星累计占比<span class="estimated">估算</span></div><div class="number rate">{before:.2f}<span class="unit">%</span><span class="rate-after">({after_label})</span></div><div class="note">含福袋（不含福袋）</div><div class="summon-math"><span class="number">{num(s["ssr_acquisitions_before_guarantee"])}</span><span class="text">次</span><span class="divider">/</span><span class="number">{num(s["adjusted_pulls"])}</span><span class="text">抽</span></div></div><div class="summon-right"><div class="lucky"><div class="lucky-mark"><span>✦</span></div><div><span class="number">+{num(s["lucky_bag_records"])}</span><span class="text">福袋记录</span></div></div><div class="note">按图鉴累计获得数与卡池累计抽数估算</div></div></div>"""
+    if "MASTER_DATA_MISSING" in issues or "CAPTURE_FIELD_MISSING" in issues:
+        note = "部分记录未识别，比例可能不准确"
+    elif after is None:
+        note = "按累计记录估算；扣除福袋保底后的比例数据不足"
+    else:
+        note = "按图鉴累计获得数与卡池累计抽数估算"
+    return f"""<div class="panel summon"><div class="summon-left"><div class="kicker">五星累计占比<span class="estimated">估算</span></div><div class="number rate">{before:.2f}<span class="unit">%</span><span class="rate-after">({after_label})</span></div><div class="note">含福袋（不含福袋）</div><div class="summon-math"><span class="number">{num(s["ssr_acquisitions_before_guarantee"])}</span><span class="text">次</span><span class="divider">/</span><span class="number">{num(s["adjusted_pulls"])}</span><span class="text">抽</span></div></div><div class="summon-right"><div class="lucky"><div class="lucky-mark"><span>✦</span></div><div><span class="number">+{num(s["lucky_bag_records"])}</span><span class="text">福袋记录</span></div></div><div class="note">{note}</div></div></div>"""
 
 
 def collection(r: dict[str, Any]) -> str:

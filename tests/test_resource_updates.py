@@ -429,6 +429,94 @@ def test_failed_update_preserves_active_files_pointer_and_builder(resources, fai
     assert not list(manager.root.glob(".staging-*"))
 
 
+def test_retry_after_restart_reuses_completed_verified_downloads(resources):
+    manager, upstream = resources
+    upstream.add_new_content()
+    upstream.failure = DATA + "wiki.servants.6.json"
+    assert checked(manager) == []
+    assert DATA + "craftEssences.7.json" in upstream.requests
+    assert DATA + "servants.6.json" in upstream.requests
+    assert manager.state()["error"] == "RESOURCE_DOWNLOAD_FAILED"
+
+    restored = ResourceManager(manager.root)
+    restored.client = upstream
+    assert restored.restore_active() is not None
+    upstream.failure = ""
+    upstream.requests.clear()
+    assert checked(restored)
+    assert DATA + "craftEssences.7.json" not in upstream.requests
+    assert DATA + "servants.6.json" not in upstream.requests
+    assert DATA + "wiki.servants.6.json" in upstream.requests
+    assert load_report_master(restored.current / "data", restored.current / "atlas-cn").servants[
+        NEW_SERVANT
+    ].released
+
+
+def test_corrupted_interrupted_download_is_fetched_again(resources):
+    manager, upstream = resources
+    upstream.add_new_content()
+    upstream.failure = DATA + "wiki.servants.6.json"
+    assert checked(manager) == []
+    cached = list(manager.root.glob(".download-cache-v1/*/data/servants.6.json"))
+    assert len(cached) == 1
+    cached[0].write_bytes(b"corrupted")
+    upstream.failure = ""
+    upstream.requests.clear()
+    assert checked(manager)
+    assert upstream.requests.count(DATA + "servants.6.json") == 1
+    assert DATA + "craftEssences.7.json" not in upstream.requests
+
+
+def test_changed_catalog_never_reuses_old_interrupted_files(resources):
+    manager, upstream = resources
+    upstream.add_new_content()
+    upstream.failure = DATA + "wiki.servants.6.json"
+    assert checked(manager) == []
+    previous_cache = list(manager.root.glob(".download-cache-v1/*"))
+    assert len(previous_cache) == 1
+    upstream.failure = ""
+    upstream.timestamp += 1
+    upstream.requests.clear()
+    assert checked(manager)
+    assert DATA + "servants.6.json" in upstream.requests
+    assert not previous_cache[0].exists()
+
+
+@pytest.mark.parametrize("filename", ["user-notes.txt", "user-notes.json"])
+def test_cache_cleanup_preserves_unknown_files(resources, filename):
+    manager, upstream = resources
+    previous_cache = next(manager.root.glob(".download-cache-v1/*"))
+    unrelated = previous_cache / "data" / filename
+    unrelated.write_text("keep", encoding="utf-8")
+    upstream.add_new_content()
+    assert checked(manager)
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
+def test_interrupted_atlas_files_without_authoritative_hash_are_refetched(resources):
+    manager, upstream = resources
+    upstream.add_new_content()
+    upstream.failure = JP_ATLAS + "mstShop.json"
+    assert checked(manager) == []
+    assert ATLAS + "mstGacha.json" in upstream.requests
+    assert not list(manager.root.glob(".download-cache-v1/*/atlas-cn/mstGacha.json"))
+    upstream.failure = ""
+    upstream.requests.clear()
+    assert checked(manager)
+    assert ATLAS + "mstGacha.json" in upstream.requests
+
+
+def test_cache_limit_is_best_effort_and_does_not_block_update(resources, monkeypatch):
+    from fgo_local_exporter import desktop_resources
+
+    manager, upstream = resources
+    monkeypatch.setattr(desktop_resources, "_DOWNLOAD_CACHE_LIMIT", 1)
+    upstream.add_new_content()
+    assert checked(manager)
+    assert manager.state()["phase"] == "ready"
+    assert not list(manager.root.glob(".download-cache-v1/*/data/*.record"))
+
+
 def test_download_progress_remains_visible_and_concurrent_check_is_rejected(resources):
     manager, upstream = resources
     upstream.add_new_content()
@@ -455,7 +543,8 @@ def test_corrupted_active_file_is_repaired_in_new_directory(resources):
     assert checked(manager)
     assert manager.current != old
     assert (manager.current / "data/items.json").read_bytes() == b"[]"
-    assert upstream.requests.count(DATA + "items.json") == 1
+    # 完整缓存经过大小和摘要检查后，可直接修复损坏文件。
+    assert upstream.requests.count(DATA + "items.json") == 0
 
 
 def test_incomplete_new_parts_are_rejected_before_any_switch(resources):

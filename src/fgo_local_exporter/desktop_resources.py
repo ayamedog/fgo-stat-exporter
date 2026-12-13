@@ -20,6 +20,7 @@ from fgo_local_exporter.resource_catalog import (
 __all__ = ["ResourceManager", "local_data_root"]
 
 _MANIFEST = Path(__file__).with_name("desktop_static") / "resources.json"
+_DOWNLOAD_CACHE_LIMIT = 256 * 1024 * 1024
 
 
 def local_data_root():
@@ -271,6 +272,14 @@ class ResourceManager:
             seed = self.current
             catalog = discover_catalog(self.client, self.stop) if update else None
             manifest = catalog.manifest if catalog else json.loads(json.dumps(self.manifest))
+            cache_key = (
+                hashlib.sha256(
+                    json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest()
+                if catalog else None
+            )
+            if cache_key:
+                self._prune_stale_downloads(cache_key)
             with self.lock:
                 self.latest_version = manifest["version"]
                 self.total = sum(len(g["files"]) for g in manifest["groups"].values())
@@ -323,7 +332,12 @@ class ResourceManager:
                         raw = self._valid_file(old, spec)
                         if raw is not None:
                             self._write(path, raw)
+                    trusted_hash = "sha256" in spec or "upstream_md5" in spec
+                    if cache_key and trusted_hash and not path.exists():
+                        self._reuse_download(path, cache_key, group, spec)
                     downloaded = self._file(directory, spec)
+                    if downloaded and cache_key and trusted_hash:
+                        self._remember_download(path, cache_key, group, spec)
                     with self.lock:
                         self.completed += 1
                         self.checked_bytes += spec["bytes"]
@@ -429,6 +443,163 @@ class ResourceManager:
     def _progress(self, count):
         with self.lock:
             self.current_bytes = count
+
+    def _cache_directory(self, cache_key, group, *, create=False):
+        """独立存放公开资源；不同上游清单不能混用。"""
+        if not re.fullmatch(r"[0-9a-f]{64}", cache_key) or group not in {
+            "data", "atlas-cn", "atlas-jp"
+        }:
+            raise ExportError("RESOURCE_MANIFEST_INVALID")
+        path = self.root
+        for part in (".download-cache-v1", cache_key, group):
+            path = path / part
+            if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+                raise ExportError("RESOURCE_PATH_INVALID")
+            if not path.exists():
+                if not create:
+                    return None
+                path.mkdir(exist_ok=True)
+            if not path.is_dir():
+                raise ExportError("RESOURCE_PATH_INVALID")
+        return path
+
+    def _prune_stale_downloads(self, cache_key):
+        """只清理本程序受控缓存中的旧清单，不递归删除未知文件。"""
+        base = self.root / ".download-cache-v1"
+        if base.is_symlink() or (hasattr(base, "is_junction") and base.is_junction()):
+            raise ExportError("RESOURCE_PATH_INVALID")
+        if not base.is_dir():
+            return
+        for version in base.iterdir():
+            if (version.name == cache_key or not re.fullmatch(r"[0-9a-f]{64}", version.name)
+                    or version.is_symlink() or not version.is_dir()
+                    or (hasattr(version, "is_junction") and version.is_junction())):
+                continue
+            try:
+                groups = list(version.iterdir())
+                files = []
+                for group in groups:
+                    if (group.name not in {"data", "atlas-cn", "atlas-jp"}
+                            or group.is_symlink() or not group.is_dir()
+                            or (hasattr(group, "is_junction") and group.is_junction())):
+                        raise ValueError
+                    items = list(group.iterdir())
+                    for item in items:
+                        if (item.is_symlink() or not item.is_file()
+                                or not re.fullmatch(
+                                    r"[A-Za-z0-9_.-]+\.json(?:\.record)?", item.name
+                                )):
+                            raise ValueError
+                        if item.resolve().parent != group.resolve():
+                            raise ValueError
+                    payloads = {
+                        item.name: item for item in items if not item.name.endswith(".record")
+                    }
+                    records = {item.name.removesuffix(".record"): item for item in items
+                               if item.name.endswith(".record")}
+                    if set(payloads) != set(records):
+                        raise ValueError
+                    for name, payload in payloads.items():
+                        record = records[name]
+                        if record.stat().st_size > 1024:
+                            raise ValueError
+                        meta = json.loads(record.read_bytes())
+                        if (not isinstance(meta, dict) or set(meta) != {"bytes", "sha256"}
+                                or type(meta["bytes"]) is not int
+                                or not 0 < meta["bytes"] <= 16 * 1024 * 1024
+                                or payload.stat().st_size != meta["bytes"]
+                                or not isinstance(meta["sha256"], str)
+                                or not re.fullmatch(r"[0-9a-f]{64}", meta["sha256"])
+                                or hashlib.sha256(payload.read_bytes()).hexdigest()
+                                != meta["sha256"]):
+                            raise ValueError
+                        files.extend((payload, record))
+                if version.resolve().parent != base.resolve():
+                    raise ValueError
+                for item in files:
+                    item.unlink()
+                for group in groups:
+                    group.rmdir()
+                version.rmdir()
+            except (OSError, ValueError, TypeError):
+                # 意外文件或并发写入时保留整组，不碰未知内容。
+                continue
+
+    def _reuse_download(self, target, cache_key, group, spec):
+        self._check_spec(spec)
+        directory = self._cache_directory(cache_key, group)
+        if directory is None:
+            return
+        cached = directory / spec["filename"]
+        record = cached.with_name(cached.name + ".record")
+        if cached.is_symlink() or record.is_symlink():
+            raise ExportError("RESOURCE_PATH_INVALID")
+        try:
+            if not record.is_file() or record.stat().st_size > 1024:
+                return
+            meta = json.loads(record.read_bytes())
+            if (not isinstance(meta, dict) or set(meta) != {"bytes", "sha256"}
+                    or type(meta["bytes"]) is not int or not 0 < meta["bytes"] <= 16 * 1024 * 1024
+                    or not isinstance(meta["sha256"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", meta["sha256"])):
+                return
+            expected = {**spec, **meta}
+            if ("bytes" in spec and spec["bytes"] != meta["bytes"]) or (
+                "sha256" in spec and spec["sha256"] != meta["sha256"]
+            ):
+                return
+            raw = self._valid_file(cached, expected)
+            if raw is None:
+                return
+            self._write(target, raw)
+            if "bytes" not in spec:
+                with self.lock:
+                    self.total_bytes += meta["bytes"]
+            spec.update(meta)
+        except (OSError, ValueError, TypeError):
+            return
+
+    def _cache_has_room(self, cached, record, size):
+        """缓存写入受总体积限制；不为腾空间删除未知内容。"""
+        base = self.root / ".download-cache-v1"
+        used = 0
+        try:
+            for version in base.iterdir():
+                if version.is_symlink() or not version.is_dir():
+                    continue
+                if hasattr(version, "is_junction") and version.is_junction():
+                    continue
+                for group in version.iterdir():
+                    if group.is_symlink() or not group.is_dir():
+                        continue
+                    if hasattr(group, "is_junction") and group.is_junction():
+                        continue
+                    for item in group.iterdir():
+                        if not item.is_symlink() and item.is_file():
+                            used += item.stat().st_size
+            for replaced in (cached, record):
+                if not replaced.is_symlink() and replaced.is_file():
+                    used -= replaced.stat().st_size
+            return used + size + 1024 <= _DOWNLOAD_CACHE_LIMIT
+        except OSError:
+            return False
+
+    def _remember_download(self, source, cache_key, group, spec):
+        """只保存已完整校验的文件，写入失败不影响当前更新。"""
+        try:
+            directory = self._cache_directory(cache_key, group, create=True)
+            raw = self._valid_file(source, spec)
+            if raw is None:
+                return
+            cached = directory / spec["filename"]
+            record = cached.with_name(cached.name + ".record")
+            if not self._cache_has_room(cached, record, len(raw)):
+                return
+            self._write(cached, raw)
+            self._write(record, json.dumps({"bytes": len(raw), "sha256": spec["sha256"]}).encode())
+        except OSError:
+            # 磁盘空间不足等情况下仍沿用原有下载流程。
+            return
 
     @staticmethod
     def _check_spec(spec, *, complete=False):

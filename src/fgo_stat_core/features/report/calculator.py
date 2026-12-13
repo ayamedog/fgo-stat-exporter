@@ -85,11 +85,14 @@ class _Report:
             if len(snapshot.tables.get(name, ())) > limit:
                 raise CaptureError("REPORT_INPUT_LIMIT")
         self.crown_members = {r["userSvtId"] for r in snapshot.tables.get("userSvtGrand", ())}
-        self.crown_flags: dict[Value, set[Value]] = {}
-        for name in ("userSvtGrand", "userSvtLeader"):
-            for row in snapshot.tables.get(name, ()):
-                if "userSvtId" in row and "grandSvt" in row:
-                    self.crown_flags.setdefault(row["userSvtId"], set()).add(row["grandSvt"])
+        self.grand_table_flags: dict[Value, set[Value]] = {}
+        for row in snapshot.tables.get("userSvtGrand", ()):
+            if "userSvtId" in row and "grandSvt" in row:
+                self.grand_table_flags.setdefault(row["userSvtId"], set()).add(row["grandSvt"])
+        self.leader_flags: dict[Value, set[Value]] = {}
+        for row in snapshot.tables.get("userSvtLeader", ()):
+            if "userSvtId" in row and "grandSvt" in row:
+                self.leader_flags.setdefault(row["userSvtId"], set()).add(row["grandSvt"])
 
     def local_date(self, timestamp: int) -> date:
         return _date(timestamp, self.snapshot.region)
@@ -147,7 +150,7 @@ class _Report:
             if value is None
             else issues,
             source_tables=sources,
-            rule_id=self.snapshot.region.lower() + "-summon.v3"
+            rule_id=self.snapshot.region.lower() + "-summon.v5"
             if rule == "summon" else "chaldea24." + rule,
         )
 
@@ -371,41 +374,68 @@ class _Report:
             return self.metric(None, sources, "summon", needs_master=True)
         try:
             owned = self.owned()
-            if self.has_unknown_owned():
-                return self.metric(None, sources, "summon", needs_master=True)
+            unknown_owned = self.has_unknown_owned()
+            missing_master = unknown_owned
             rows, unknown = self.stone_gachas()
             bags = sum(
-                (g := self.master.gachas.get(_int(r, "gachaId"))) is not None and g.type == 7
+                _int(r, "num") > 0
+                and (g := self.master.gachas.get(_int(r, "gachaId"))) is not None
+                and g.type == 7
                 for r in rows
             )
             count = 0
+            missing_get_num = False
             for sid, row in owned.items():
                 svt = self.master.servants[sid]
                 if svt.rarity != 5 or sid in {800100, 2801200}:
                     continue
                 if svt.obtains is None:
-                    return self.metric(None, sources, "summon", needs_master=True)
+                    missing_master = True
+                    continue
                 if not svt.obtains.intersection({"eventReward", "clearReward", "unavailable"}):
+                    if "totalGetNum" not in row:
+                        missing_get_num = True
+                        continue
                     count += _int(row, "totalGetNum")
+            # 未识别或缺少累计获得数的五星可能全部遗漏；不能误报为零概率。
+            if count == 0 and (missing_master or missing_get_num):
+                if missing_master:
+                    missing_issues: tuple[Issue, ...] = (
+                        ("MASTER_DATA_MISSING", "CAPTURE_FIELD_MISSING")
+                        if missing_get_num
+                        else ("MASTER_DATA_MISSING",)
+                    )
+                    return self.metric(None, sources, "summon", missing_issues, needs_master=True)
+                return self.metric(None, sources, "summon", ("CAPTURE_FIELD_MISSING",))
             # 保留含福袋的总数；扣除后的口径只减保底五星及对应的一抽。
             pulls = sum(_int(r, "num") for r in rows)
+            if pulls <= 0:
+                zero_issues: tuple[Issue, ...] = (
+                    ("NO_STONE_GACHA_PULLS", "MASTER_DATA_MISSING")
+                    if missing_master
+                    else ("NO_STONE_GACHA_PULLS",)
+                )
+                return self.metric(None, sources, "summon", zero_issues)
             count_before = count
-            count -= bags
-            if count < 0 or pulls <= 0:
-                return self.metric(None, sources, "summon", ("PARTIAL_SOURCE",))
+            count_after = count_before - bags
             pulls_after = pulls - bags
+            after_valid = count_after >= 0 and pulls_after > 0
             value = SummonEstimate(
-                adjusted_ssr_acquisitions=count,
+                adjusted_ssr_acquisitions=count_after if count_after >= 0 else None,
                 adjusted_pulls=pulls,
                 lucky_bag_records=bags,
                 unmapped_gacha_records=unknown,
                 ssr_acquisitions_before_guarantee=count_before,
                 pulls_after_guarantee=pulls_after if pulls_after >= 0 else None,
                 rate_before_guarantee=count_before / pulls * 100,
-                rate_after_guarantee=count / pulls_after * 100 if pulls_after > 0 else None,
+                rate_after_guarantee=count_after / pulls_after * 100 if after_valid else None,
             )
             issues: tuple[Issue, ...] = ("ESTIMATED_FROM_CUMULATIVE_TOTALS",)
-            if pulls_after <= 0:
+            if missing_master and not unknown_owned:
+                issues += ("MASTER_DATA_MISSING",)
+            if missing_get_num:
+                issues += ("CAPTURE_FIELD_MISSING",)
+            if not after_valid:
                 issues += ("PARTIAL_SOURCE",)
             if unknown:
                 issues += ("UNKNOWN_GACHA",)
@@ -581,7 +611,17 @@ class _Report:
 
     def support_grand_flag(self, row: dict[str, Value], issues: list[Issue]) -> bool | None:
         reference = row["userSvtId"]
-        flags = set(self.crown_flags.get(reference, ()))
+        # FGO 服务端在戴冠后不会总是刷新未启用旧助战编队里的 grandSvt；
+        # 实例位于权威表 userSvtGrand 时，以 userSvtGrand 自身记录为准。
+        grand_flags = self.grand_table_flags.get(reference)
+        if grand_flags:
+            if grand_flags - {0, 1} or len(grand_flags) > 1:
+                issues.append("PARTIAL_SOURCE")
+                return None
+            return next(iter(grand_flags)) == 1
+        if reference in self.crown_members:
+            return True
+        flags = set(self.leader_flags.get(reference, ()))
         if "grandSvt" in row:
             flags.add(row["grandSvt"])
         if flags - {0, 1} or len(flags) > 1:
@@ -590,7 +630,7 @@ class _Report:
         if flags:
             return next(iter(flags)) == 1
         if "userSvtGrand" in self.snapshot.tables:
-            return reference in self.crown_members
+            return False
         return None
 
     def grand_supports(self) -> Metric[tuple[GrandSupportEntry, ...]]:

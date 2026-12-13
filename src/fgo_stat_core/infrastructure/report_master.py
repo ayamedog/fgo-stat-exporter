@@ -329,7 +329,7 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
             icon = row.get("icon", "")
             valid_icon = isinstance(icon, str) and bool(
                 re.fullmatch(
-                    r"https://static\.atlasacademy\.io/(?:JP|CN)/SkillIcons/[A-Za-z0-9_]+\.png",
+                    r"https://static\.atlasacademy\.io/(?:JP|CN|NA|KR|TW)/SkillIcons/[A-Za-z0-9_]+\.png",
                     icon,
                 )
             )

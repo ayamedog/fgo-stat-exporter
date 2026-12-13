@@ -1,4 +1,4 @@
-"""仅从公开图片源读取有界内容，不携带账号信息或继承代理。"""
+"""仅从公开图片源读取有界内容，不携带账号信息；支持系统代理并在代理不可用时回退直连。"""
 
 import asyncio
 import re
@@ -21,28 +21,41 @@ class PublicImageDownloader:
     def __init__(self, *, limit: int = 4 * 1024 * 1024, timeout: float = 25):
         self.limit, self.timeout = limit, timeout
         self._client = None
+        self._direct_client = None
         self._source = ""
 
     async def __aenter__(self):
         self._client = httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=self.timeout
+            trust_env=True, follow_redirects=True, max_redirects=3, timeout=self.timeout
         )
         return self
 
     async def __aexit__(self, *_args):
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        for attr in ("_client", "_direct_client"):
+            client = getattr(self, attr)
+            if client is not None:
+                await client.aclose()
+                setattr(self, attr, None)
 
     @asynccontextmanager
-    async def _connection(self):
-        if self._client is not None:
+    async def _connection(self, *, direct: bool = False):
+        if not direct and self._client is not None:
             yield self._client
-        else:
-            async with httpx.AsyncClient(
-                trust_env=False, follow_redirects=False, timeout=self.timeout
-            ) as client:
-                yield client
+            return
+        if direct and self._client is not None:
+            if self._direct_client is None:
+                self._direct_client = httpx.AsyncClient(
+                    trust_env=False, follow_redirects=True, max_redirects=3, timeout=self.timeout
+                )
+            yield self._direct_client
+            return
+        async with httpx.AsyncClient(
+            trust_env=not direct,
+            follow_redirects=True,
+            max_redirects=3,
+            timeout=self.timeout,
+        ) as client:
+            yield client
 
     async def fetch(self, url: str) -> bytes:
         parsed = urlsplit(url)
@@ -52,7 +65,9 @@ class PublicImageDownloader:
             or parsed.query
             or parsed.fragment
             or ".." in parsed.path
-            or not re.fullmatch(r"/(?:CN|JP)/[A-Za-z]+/[A-Za-z0-9_/@.-]+\.png", parsed.path)
+            or not re.fullmatch(
+                r"/(?:CN|JP|NA|KR|TW)/[A-Za-z]+/[A-Za-z0-9_/@.-]+\.png", parsed.path
+            )
         ):
             raise CaptureError("REPORT_IMAGE_SOURCE_REJECTED")
         try:
@@ -99,7 +114,13 @@ class PublicImageDownloader:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _read(self, url):
-        async with self._connection() as client:
+        try:
+            return await self._read_once(url, direct=False)
+        except (httpx.HTTPError, OSError, TimeoutError):
+            return await self._read_once(url, direct=True)
+
+    async def _read_once(self, url, *, direct: bool):
+        async with self._connection(direct=direct) as client:
             request = client.build_request(
                 "GET",
                 url,

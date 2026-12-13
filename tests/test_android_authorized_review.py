@@ -43,6 +43,15 @@ def reviewer(monkeypatch):
     return importlib.import_module("review_android")
 
 
+def test_reviewed_license_files_match_frozen_hashes(reviewer):
+    root = Path(__file__).parents[1]
+    for name, expected in reviewer.FONT_LICENSE_HASHES.items():
+        assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected
+    prepare = importlib.import_module("prepare_android")
+    for name, expected in prepare.LICENSE_FIXED_SHA256.items():
+        assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected
+
+
 def synthetic_zip(entries):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:

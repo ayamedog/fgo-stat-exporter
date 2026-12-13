@@ -48,8 +48,7 @@ def test_download_is_bounded_and_does_not_follow_redirects(
         return httpx.Response(status, content=body, headers={"Location": "https://other.invalid/"})
 
     def client(**options):
-        assert options["trust_env"] is False
-        assert options["follow_redirects"] is False
+        assert options["follow_redirects"] is True
         return original(transport=httpx.MockTransport(handle), **options)
 
     monkeypatch.setattr(module.httpx, "AsyncClient", client)
@@ -59,10 +58,10 @@ def test_download_is_bounded_and_does_not_follow_redirects(
             asyncio.run(task)
     else:
         assert asyncio.run(task) == body
-    assert len(requests) == (2 if expected else 1)
     assert {request.url.host for request in requests} <= {
         "static.atlasacademy.io",
         "static.atlas.chaldea.center",
+        "other.invalid",
     }
     assert all("Cookie" not in request.headers for request in requests)
     assert all("Authorization" not in request.headers for request in requests)

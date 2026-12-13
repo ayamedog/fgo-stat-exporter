@@ -75,13 +75,13 @@ LICENSE_FIXED_SHA256 = {
     "licenses/NotoSansCJK-OFL-1.1.txt":
         "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
     "licenses/DejaVu-Fonts.txt":
-        "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93",
+        "f88d5294af5a772f9114eb385009e3478d62b21f3e5bbc34d159d328047c8867",
     "licenses/Font-Notices.txt":
         "98391ea4a8f22702de0d88d167425441eae64e464e4d439903d44474b501e08d",
     "licenses/Android-Dependency-Notices.txt":
         "a11241c8a88e9831483c42e0eb5807f9397fc10c4bdfe5552e9685957d8727ed",
     "licenses/Android-Rust-Dependency-Notices.txt":
-        "d33ad040b86b3697dafcb3a1397dc18175a8d6e154c8cc1f58f646f1c083d1f2",
+        "b97989935ddbd149522c860d4c059e26f6f9fbdda61784ac3fc40520e5b949dc",
     "licenses/MPL-2.0.txt":
         "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
 }

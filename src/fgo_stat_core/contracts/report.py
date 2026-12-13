@@ -44,6 +44,7 @@ type Issue = Literal[
     "SNAPSHOT_TIME_MIXED",
     "ESTIMATED_FROM_CUMULATIVE_TOTALS",
     "NOT_STRICT_CALENDAR_YEAR",
+    "NO_STONE_GACHA_PULLS",
 ]
 type TableName = Literal[
     "userGame",
@@ -170,7 +171,7 @@ class CollectionSummary(_SafeModel):
 
 
 class SummonEstimate(_SafeModel):
-    adjusted_ssr_acquisitions: Count
+    adjusted_ssr_acquisitions: Count | None = None
     # 保留字段名以兼容既有报告；此抽数仅排除友情点，包含福袋。
     adjusted_pulls: Annotated[int, Field(gt=0)]
     lucky_bag_records: Count

@@ -36,7 +36,9 @@ class AssetSpec:
             or parsed.netloc != "static.atlasacademy.io"
             or parsed.query
             or parsed.fragment
-            or not re.fullmatch(r"/(?:JP|CN)/[A-Za-z]+/[A-Za-z0-9_/@.-]+\.png", parsed.path)
+            or not re.fullmatch(
+                r"/(?:JP|CN|NA|KR|TW)/[A-Za-z]+/[A-Za-z0-9_/@.-]+\.png", parsed.path
+            )
             or ".." in parsed.path
         ):
             raise CaptureError("REPORT_ASSET_INVALID")

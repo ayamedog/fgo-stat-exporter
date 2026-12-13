@@ -254,8 +254,28 @@ class GameClient:
         self.profile = profile
         self.server = server
         self.game_url = SERVERS[server][1]
-        # 不继承系统代理；凭据仅通过经过证书校验的官方 TLS 连接发送。
+        # 优先直连官方接口避免无关代理触发风控；直连不通时再回退系统代理。
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    @staticmethod
+    def _system_proxy_opener():
+        proxies = {
+            scheme: target
+            for scheme, target in urllib.request.getproxies().items()
+            if scheme in {"http", "https"}
+            and isinstance(target, str)
+            and target.startswith(("http://", "https://"))
+        }
+        if not proxies:
+            return None
+        return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect())
+
+    def _open_request(self, opener, request) -> bytes:
+        with opener.open(request, timeout=20) as response:
+            body = response.read(_LIMIT + 1)
+        if len(body) > _LIMIT:
+            raise ExportError("RESPONSE_LIMIT")
+        return body
 
     def _request(self, url: str, fields: dict) -> bytes:
         if not url.startswith((_SDK + "/", self.game_url + "/")):
@@ -272,25 +292,43 @@ class GameClient:
             },
         )
         try:
-            with self._opener.open(request, timeout=20) as response:
-                body = response.read(_LIMIT + 1)
-            if len(body) > _LIMIT:
-                raise ExportError("RESPONSE_LIMIT")
-            return body
+            return self._open_request(self._opener, request)
+        except (urllib.error.URLError, TimeoutError) as first_error:
+            if isinstance(first_error, urllib.error.HTTPError):
+                raise ExportError(f"REMOTE_HTTP_{int(first_error.code)}") from None
+            if (
+                isinstance(first_error, urllib.error.URLError)
+                and isinstance(first_error.reason, ssl.SSLCertVerificationError)
+            ):
+                raise ExportError("REMOTE_TLS_VERIFY_FAILED") from None
+            fallback = self._system_proxy_opener()
+            if fallback is not None:
+                try:
+                    return self._open_request(fallback, request)
+                except ExportError:
+                    raise
+                except urllib.error.HTTPError as error:
+                    raise ExportError(f"REMOTE_HTTP_{int(error.code)}") from None
+                except urllib.error.URLError as error:
+                    if isinstance(error.reason, ssl.SSLCertVerificationError):
+                        code = "REMOTE_TLS_VERIFY_FAILED"
+                    elif isinstance(error.reason, TimeoutError):
+                        code = "REMOTE_TIMEOUT"
+                    else:
+                        code = "REMOTE_REQUEST_FAILED"
+                    raise ExportError(code) from None
+                except TimeoutError:
+                    raise ExportError("REMOTE_TIMEOUT") from None
+                except Exception:
+                    raise ExportError("REMOTE_REQUEST_FAILED") from None
+            if isinstance(first_error, TimeoutError) or (
+                isinstance(first_error, urllib.error.URLError)
+                and isinstance(first_error.reason, TimeoutError)
+            ):
+                raise ExportError("REMOTE_TIMEOUT") from None
+            raise ExportError("REMOTE_REQUEST_FAILED") from None
         except ExportError:
             raise
-        except urllib.error.HTTPError as error:
-            raise ExportError(f"REMOTE_HTTP_{int(error.code)}") from None
-        except urllib.error.URLError as error:
-            if isinstance(error.reason, ssl.SSLCertVerificationError):
-                code = "REMOTE_TLS_VERIFY_FAILED"
-            elif isinstance(error.reason, TimeoutError):
-                code = "REMOTE_TIMEOUT"
-            else:
-                code = "REMOTE_REQUEST_FAILED"
-            raise ExportError(code) from None
-        except TimeoutError:
-            raise ExportError("REMOTE_TIMEOUT") from None
         except Exception:
             raise ExportError("REMOTE_REQUEST_FAILED") from None
 

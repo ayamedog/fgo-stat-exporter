@@ -3,6 +3,8 @@ package io.github.ayamedog.fgostats;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.ProxyInfo;
 import android.net.Uri;
 import android.os.*;
 import android.webkit.*;
@@ -51,6 +53,7 @@ public final class MainActivity extends Activity {
                 File resources = ResourceInstaller.prepare(this);
                 stage = "PYTHON_START_FAILED";
                 if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
+                syncAndroidProxy();
                 stage = "LOCAL_START_FAILED";
                 String profile = null;
                 // 应用级固定参数由构建时输入；账号扫码凭据不在这个文件中。
@@ -148,6 +151,31 @@ public final class MainActivity extends Activity {
         setContentView(web); web.loadUrl(origin + "/");
     }
 
+    private void syncAndroidProxy() {
+        String proxyUrl = null;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                ProxyInfo info = cm.getDefaultProxy();
+                if (info != null && info.getHost() != null && !info.getHost().isEmpty() && info.getPort() > 0) {
+                    proxyUrl = "http://" + info.getHost() + ":" + info.getPort();
+                }
+            }
+            if (proxyUrl == null) {
+                String host = System.getProperty("https.proxyHost");
+                String port = System.getProperty("https.proxyPort");
+                if (host == null || host.isEmpty()) {
+                    host = System.getProperty("http.proxyHost");
+                    port = System.getProperty("http.proxyPort");
+                }
+                if (host != null && !host.isEmpty() && port != null && port.matches("[0-9]{1,5}")) {
+                    proxyUrl = "http://" + host + ":" + port;
+                }
+            }
+            Python.getInstance().getModule("fgo_local_exporter.mobile").callAttr("sync_system_proxy", proxyUrl);
+        } catch (Exception ignored) { }
+    }
+
     private boolean local(Uri uri) {
         Uri own = Uri.parse(origin);
         return "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost())
@@ -169,7 +197,10 @@ public final class MainActivity extends Activity {
                     JSONObject response = new JSONObject(runtime.callAttr("status").toString());
                     response.put("id", id); post(reply, response); return;
                 }
-                case "prepare_resources": runtime.callAttr("prepare_resources"); break;
+                case "prepare_resources":
+                    syncAndroidProxy();
+                    runtime.callAttr("prepare_resources");
+                    break;
                 case "open_repository":
                     if (args.length() != 0) throw new IllegalArgumentException();
                     openRepository(id, reply); return;

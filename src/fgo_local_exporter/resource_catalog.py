@@ -1,9 +1,11 @@
 """读取公开资源版本；只接收字典，不下载或执行程序更新。"""
 
 import hashlib
+import http.client
 import json
 import re
 import ssl
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -14,6 +16,7 @@ from fgo_local_exporter.errors import ExportError
 __all__ = ["PublicResourceClient", "ResourceCatalog", "discover_catalog", "validate_url"]
 
 _DATA = "https://raw.githubusercontent.com/chaldea-center/chaldea-data/main/dist/"
+_DATA_MIRROR = "https://data.chaldea.center/"
 _INFO = "https://api.atlasacademy.io/export/CN/info.json"
 _EXTRA = "https://data-cn.chaldea.center/mstGachaCNExtra.json"
 _ATLAS = "https://api.atlasacademy.io/repo/CN/master/"
@@ -42,10 +45,16 @@ def validate_url(url):
     if parsed.scheme != "https" or parsed.query or parsed.fragment or ".." in parsed.path:
         raise ExportError("RESOURCE_MANIFEST_INVALID")
     allowed = (
-        parsed.netloc == "raw.githubusercontent.com"
-        and re.fullmatch(
-            r"/chaldea-center/chaldea-data/(?:main|[0-9a-f]{40})/dist/[A-Za-z0-9_.-]+\.json",
-            parsed.path,
+        (
+            parsed.netloc == "raw.githubusercontent.com"
+            and re.fullmatch(
+                r"/chaldea-center/chaldea-data/(?:main|[0-9a-f]{40})/dist/[A-Za-z0-9_.-]+\.json",
+                parsed.path,
+            )
+        )
+        or (
+            parsed.netloc == "data.chaldea.center"
+            and re.fullmatch(r"/[A-Za-z0-9_.-]+\.json", parsed.path)
         )
     ) or url in {
         _INFO,
@@ -60,44 +69,175 @@ def validate_url(url):
         raise ExportError("RESOURCE_MANIFEST_INVALID")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        raise ExportError("RESOURCE_REDIRECT_REJECTED")
+class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme != "https":
+            raise ExportError("RESOURCE_REDIRECT_REJECTED")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _system_http_proxies():
+    proxies = urllib.request.getproxies()
+    return {
+        scheme: target
+        for scheme, target in proxies.items()
+        if scheme in {"http", "https"}
+        and isinstance(target, str)
+        and target.startswith(("http://", "https://"))
+    }
+
+
+def _candidate_urls(url):
+    if url.startswith(_DATA):
+        name = url.removeprefix(_DATA)
+        return (_DATA_MIRROR + name, url)
+    if url.startswith(_DATA_MIRROR):
+        name = url.removeprefix(_DATA_MIRROR)
+        return (url, _DATA + name)
+    return (url,)
 
 
 class PublicResourceClient:
+    def _download(self, client, url, limit, *, progress=None, stop=None, attempts=3):
+        chunks = bytearray()
+        validator = None
+        total = None
+        for attempt in range(attempts):
+            if stop is not None and stop.is_set():
+                raise ExportError("CANCELLED")
+            if attempt:
+                delay = min(0.25 * 2 ** (attempt - 1), 0.5)
+                if stop is not None:
+                    if stop.wait(delay):
+                        raise ExportError("CANCELLED")
+                else:
+                    time.sleep(delay)
+            # 只有源站提供强 ETag 和完整长度时，才能确认续传仍属于同一版本。
+            resume = bool(chunks and validator and total is not None)
+            if not resume and chunks:
+                chunks.clear()
+                if progress:
+                    progress(0)
+            headers = {
+                "User-Agent": "FGOStatExporter/0.4",
+                "Cache-Control": "no-cache",
+                "Accept-Encoding": "identity",
+            }
+            if resume:
+                headers.update({"Range": f"bytes={len(chunks)}-", "If-Range": validator})
+            try:
+                request = urllib.request.Request(url, headers=headers)
+                with client.open(request, timeout=30) as response:
+                    status = getattr(response, "status", 200)
+                    response_headers = getattr(response, "headers", {})
+                    encoding = response_headers.get("Content-Encoding", "identity").lower()
+                    if encoding not in {"", "identity"}:
+                        raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+                    if resume and status == 200:
+                        # 不支持 Range 或文件已改变：舍弃旧片段，从头验证新响应。
+                        chunks.clear()
+                        if progress:
+                            progress(0)
+                        resume = False
+                    if resume:
+                        match = re.fullmatch(
+                            r"bytes ([0-9]+)-([0-9]+)/([0-9]+)",
+                            response_headers.get("Content-Range", ""),
+                        )
+                        if (
+                            status != 206
+                            or match is None
+                            or int(match[1]) != len(chunks)
+                            or int(match[2]) != int(match[3]) - 1
+                            or int(match[3]) != total
+                            or response_headers.get("ETag") != validator
+                        ):
+                            # 避免拼接错误版本；下次只能从头请求。
+                            chunks.clear()
+                            validator = total = None
+                            if progress:
+                                progress(0)
+                            raise OSError("invalid range response")
+                    else:
+                        if status != 200:
+                            raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+                        tag = response_headers.get("ETag", "")
+                        validator = tag if re.fullmatch(r'"[\x21\x23-\x7e]*"', tag) else None
+                        length = response_headers.get("Content-Length")
+                        if length is not None:
+                            if not length.isascii() or not length.isdigit():
+                                raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+                            total = int(length)
+                            if total > limit:
+                                raise ExportError("RESOURCE_SIZE_LIMIT")
+                        else:
+                            total = None
+                    while len(chunks) <= limit:
+                        if stop is not None and stop.is_set():
+                            raise ExportError("CANCELLED")
+                        chunk = response.read(min(64 * 1024, limit + 1 - len(chunks)))
+                        if not chunk:
+                            break
+                        chunks.extend(chunk)
+                        if progress:
+                            progress(len(chunks))
+                    if len(chunks) > limit:
+                        raise ExportError("RESOURCE_SIZE_LIMIT")
+                    if total is not None and len(chunks) != total:
+                        raise OSError("incomplete response")
+                    return bytes(chunks)
+            except urllib.error.HTTPError as error:
+                if resume and error.code in {412, 416}:
+                    chunks.clear()
+                    validator = total = None
+                    if progress:
+                        progress(0)
+                    continue
+                if error.code not in {408, 429, 500, 502, 503, 504}:
+                    raise ExportError("RESOURCE_DOWNLOAD_FAILED") from None
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+                pass
+        raise ExportError("RESOURCE_DOWNLOAD_FAILED") from None
+
     def get(self, url, limit, *, progress=None, stop=None):
         validate_url(url)
         if not 0 < limit <= _FILE_LIMIT:
             raise ExportError("RESOURCE_MANIFEST_INVALID")
-        client = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            _NoRedirect(),
-            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-        )
-        try:
-            with client.open(
-                urllib.request.Request(
-                    url, headers={"User-Agent": "FGOStatExporter/0.4", "Cache-Control": "no-cache"}
-                ),
-                timeout=30,
-            ) as response:
-                chunks, count = [], 0
-                while count <= limit:
-                    if stop is not None and stop.is_set():
-                        raise ExportError("CANCELLED")
-                    chunk = response.read(min(64 * 1024, limit + 1 - count))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    count += len(chunk)
-                    if progress:
-                        progress(count)
-                if count > limit:
-                    raise ExportError("RESOURCE_SIZE_LIMIT")
-                return b"".join(chunks)
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise ExportError("RESOURCE_DOWNLOAD_FAILED") from None
+        proxies = _system_http_proxies()
+        openers = [
+            urllib.request.build_opener(
+                urllib.request.ProxyHandler(proxies)
+                if proxies
+                else urllib.request.ProxyHandler({}),
+                _HttpsRedirect(),
+                urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+            )
+        ]
+        if proxies:
+            # 系统代理失效或误配时自动回退直连，避免本地残留代理配置导致无法拉取。
+            openers.append(
+                urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    _HttpsRedirect(),
+                    urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+                )
+            )
+        last_error: ExportError | None = None
+        for candidate in _candidate_urls(url):
+            for opener in openers:
+                try:
+                    return self._download(
+                        opener, candidate, limit, progress=progress, stop=stop
+                    )
+                except ExportError as error:
+                    if error.code in {
+                        "CANCELLED",
+                        "RESOURCE_SIZE_LIMIT",
+                        "RESOURCE_REDIRECT_REJECTED",
+                    }:
+                        raise
+                    last_error = error
+        raise last_error or ExportError("RESOURCE_DOWNLOAD_FAILED")
 
 
 def _json(raw):

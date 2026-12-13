@@ -152,7 +152,7 @@ wheels = [
 
 [[package]]
 name = "fgo-local-exporter"
-version = "0.4.15"
+version = "0.4.17"
 source = { editable = "." }
 dependencies = [
     { name = "pycryptodome" },
