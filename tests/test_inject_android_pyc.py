@@ -90,3 +90,26 @@ def test_inject_pyc_rejects_raw_py_sources(tmp_path):
 
     with pytest.raises(ValueError, match="SOURCE_FILE_FORBIDDEN"):
         inject_pyc(chaquopy, prepared)
+
+
+def test_inject_pyc_rejects_unlinked_pydantic_core_so(tmp_path):
+    chaquopy, _, _ = _setup_chaquopy(tmp_path)
+    prepared = tmp_path / "prepared"
+    for module in REQUIRED_MODULES:
+        target = prepared / "python" / module
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_make_pyc(module))
+    req = chaquopy / "requirements-arm64-v8a.imy"
+    with zipfile.ZipFile(req, "w") as zf:
+        zf.writestr("pydantic_core/_pydantic_core.so", b"\x7fELFlibc.so\x00libm.so\x00")
+
+    with pytest.raises(ValueError, match="PYDANTIC_CORE_LIBPYTHON_MISSING"):
+        inject_pyc(chaquopy, prepared)
+
+    with zipfile.ZipFile(req, "w") as zf:
+        zf.writestr(
+            "pydantic_core/_pydantic_core.so",
+            b"\x7fELFlibc.so\x00libpython3.13.so\x00",
+        )
+    pyc_count, _ = inject_pyc(chaquopy, prepared)
+    assert pyc_count == len(REQUIRED_MODULES)

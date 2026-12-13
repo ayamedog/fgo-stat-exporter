@@ -151,6 +151,13 @@ public final class MainActivity extends Activity {
         setContentView(web); web.loadUrl(origin + "/");
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        worker.execute(() -> {
+            if (Python.isStarted()) syncAndroidProxy();
+        });
+    }
+
     private void syncAndroidProxy() {
         String proxyUrl = null;
         try {

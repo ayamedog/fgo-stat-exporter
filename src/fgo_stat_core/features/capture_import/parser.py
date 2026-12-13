@@ -6,10 +6,9 @@ import json
 import re
 from typing import Literal, cast
 
-from fgo_stat_core.contracts.formation_name import validate_formation_name
-from fgo_stat_core.contracts.master_name import validate_master_name
 from fgo_stat_core.contracts.models import CaptureError, Limits, Snapshot, TableRows, Value
 from fgo_stat_core.features.capture_import.decoder import decode_capture
+from fgo_stat_core.features.capture_import.fields import field_error, validate_capture_field
 from fgo_stat_core.features.capture_import.schema import (
     REPORT_SCHEMA_VERSION,
     REPORT_TABLES,
@@ -26,15 +25,6 @@ def pseudonym(key: bytes, namespace: str, value: str) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
-def _integer(value: object, *, signed: bool = False) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        raise CaptureError("FIELD_TYPE_INVALID")
-    text = str(value)
-    if not re.fullmatch(r"-?[0-9]{1,20}" if signed else r"[0-9]{1,20}", text):
-        raise CaptureError("FIELD_VALUE_INVALID")
-    return int(text)
-
-
 def _object(value: object) -> dict[str, object]:
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise CaptureError("STRUCTURE_INVALID")
@@ -49,33 +39,16 @@ def _rows(value: object, limits: Limits) -> list[dict[str, object]]:
     return [_object(item) for item in value]
 
 
-def _extract(spec: FieldSpec, value: object, key: bytes, account: str) -> Value:
-    if spec.kind == "master_name":
-        try:
-            return validate_master_name(value)
-        except ValueError:
-            raise CaptureError("FIELD_VALUE_INVALID") from None
-    if spec.kind == "formation_name":
-        try:
-            return validate_formation_name(value)
-        except ValueError:
-            raise CaptureError("FIELD_VALUE_INVALID") from None
-    if spec.kind == "friend_code":
-        if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{9}|[0-9]{12,20})", value):
-            raise CaptureError("FIELD_VALUE_INVALID")
-        return value
-    if spec.kind in {"ints", "signed_ints", "code_refs"}:
-        if not isinstance(value, list) or len(value) > 1024:
-            raise CaptureError("FIELD_TYPE_INVALID")
-        numbers = tuple(_integer(item, signed=spec.kind != "ints") for item in value)
-        if spec.kind == "code_refs":
-            if any(i < -1 for i in numbers):
-                raise CaptureError("FIELD_VALUE_INVALID")
-            return tuple(
-                pseudonym(key, account + ":code", str(i)) if i > 1 else str(i) for i in numbers
-            )
-        return numbers
-    number = _integer(value, signed=spec.kind == "signed")
+def _extract(table: str, spec: FieldSpec, value: object, key: bytes, account: str) -> Value:
+    checked = validate_capture_field(table, spec.name, value)
+    if spec.kind == "code_refs":
+        return tuple(
+            pseudonym(key, account + ":code", str(i)) if i > 1 else str(i)
+            for i in cast(tuple[int, ...], checked)
+        )
+    if spec.kind not in {"optional_card_ref", "card_ref", "code_ref", "equip_ref"}:
+        return checked
+    number = cast(int, checked)
     if spec.kind == "optional_card_ref":
         return pseudonym(key, account + ":card", str(number)) if number else 0
     if spec.kind in {"card_ref", "code_ref", "equip_ref"}:
@@ -84,14 +57,24 @@ def _extract(spec: FieldSpec, value: object, key: bytes, account: str) -> Value:
     return number
 
 
-def _flatten_support(row: dict[str, object], *, grand: bool = False) -> dict[str, object]:
+def _flatten_support(
+    table: str, row: dict[str, object], *, grand: bool = False
+) -> dict[str, object]:
+    for flat_field in REPORT_TABLES[table].fields:
+        if row.get(flat_field.name) is not None:
+            validate_capture_field(table, flat_field.name, row[flat_field.name])
     # 只派生固定字段，嵌套 userId / 自由文本 / 装备未知字段不会跨过白名单。
     result = dict(row)
     # 仅冠位 script 的单个设置字段；输入自行伪造的同名扁平值无效。
     result.pop("equipTarget2SkillChange", None)
-    if grand and row.get("script") is not None:
+    if grand and row.get("script") not in (None, []):
+        if not isinstance(row["script"], dict):
+            raise field_error(table, "script")
         script = _object(row["script"])
-        if "equipTarget2SkillChange" in script:
+        if script.get("equipTarget2SkillChange") is not None:
+            validate_capture_field(
+                table, "script.equipTarget2SkillChange", script["equipTarget2SkillChange"]
+            )
             result["equipTarget2SkillChange"] = script["equipTarget2SkillChange"]
     for name in ("appendSkillIds", "appendSkillLvs"):
         result.pop(name, None)
@@ -100,6 +83,8 @@ def _flatten_support(row: dict[str, object], *, grand: bool = False) -> dict[str
             result.pop(prefix + suffix, None)
         equip = row.get(f"equipTarget{position}")
         if equip is not None:
+            if not isinstance(equip, dict):
+                raise field_error(table, f"equipTarget{position}")
             target = _object(equip)
             for source, suffix in (
                 ("svtId", "SvtId"),
@@ -109,22 +94,34 @@ def _flatten_support(row: dict[str, object], *, grand: bool = False) -> dict[str
                 ("hp", "Hp"),
                 ("atk", "Atk"),
             ):
-                if source in target:
+                if target.get(source) is not None:
+                    validate_capture_field(
+                        table, f"equipTarget{position}." + source, target[source]
+                    )
                     result[prefix + suffix] = target[source]
     append = row.get("appendPassiveSkill")
     if append is not None:
         if not isinstance(append, list) or len(append) > 10:
-            raise CaptureError("FIELD_TYPE_INVALID")
-        entries = [_object(v) for v in append]
-        if any("skillId" not in v or "skillLv" not in v for v in entries):
-            raise CaptureError("REQUIRED_FIELD_MISSING")
+            raise field_error(table, "appendPassiveSkill")
+        entries = []
+        for item in append:
+            if not isinstance(item, dict):
+                raise field_error(table, "appendPassiveSkill")
+            entry = _object(item)
+            for field in ("skillId", "skillLv"):
+                validate_capture_field(table, "appendPassiveSkill." + field, entry.get(field))
+            entries.append(entry)
         result["appendSkillIds"] = [v["skillId"] for v in entries]
         result["appendSkillLvs"] = [v["skillLv"] for v in entries]
     return result
 
 
 def parse_capture(
-    raw: bytes, key: bytes, limits: Limits | None = None, *, report_fields: bool = False,
+    raw: bytes,
+    key: bytes,
+    limits: Limits | None = None,
+    *,
+    report_fields: bool = False,
     allow_jp: bool = False,
 ) -> Snapshot:
     if len(key) < 32:
@@ -154,28 +151,33 @@ def parse_capture(
     cache = _object(root.get("cache"))
     replaced = _object(cache.get("replaced"))
     updated = _object(cache.get("updated", {}))
-    timestamp = _integer(cache.get("serverTime"))
-    if timestamp < 1 or timestamp > 253402300799:
-        raise CaptureError("TIMESTAMP_INVALID")
+    timestamp = cast(int, validate_capture_field("meta", "serverTime", cache.get("serverTime")))
     games = _rows(replaced.get("userGame"), bounds)
     if len(games) != 1:
         raise CaptureError("ACCOUNT_AMBIGUOUS")
     game = games[0]
     # 与固定版 Chaldea 区服判定保持一致；不保存这些判定原值。
-    friend_code = game.get("friendCode")
+    friend_code = cast(
+        str, validate_capture_field("userGame", "friendCode", game.get("friendCode"))
+    )
+    channel = (
+        validate_capture_field("userGame", "rkchannel", game["rkchannel"])
+        if game.get("rkchannel") is not None
+        else None
+    )
     if (
         not isinstance(friend_code, str)
         or not friend_code.isascii()
         or not friend_code.isdigit()
         or not re.fullmatch(r"(?:[0-9]{9}|[0-9]{12,20})", friend_code)
-        or str(game.get("rkchannel")) == "1000"
+        or channel == 1000
         or "globalUser" in replaced
     ):
         raise CaptureError("REGION_UNSUPPORTED")
     region: Literal["CN", "JP"] = "JP" if len(friend_code) == 9 else "CN"
     if region == "JP" and not allow_jp:
         raise CaptureError("REGION_UNSUPPORTED")
-    account_id = str(_integer(game.get("userId")))
+    account_id = str(validate_capture_field("userGame", "userId", game.get("userId")))
     account = pseudonym(key, "game:" + region, account_id)
     tables: dict[str, TableRows] = {}
     warnings: list[str] = ["ENTITY_CLASSIFICATION_PENDING_STATIC_DATA"]
@@ -201,19 +203,27 @@ def parse_capture(
         output_rows: list[dict[str, Value]] = []
         keys: set[Value] = set()
         for input_row in input_rows:
-            if "userId" in input_row and str(_integer(input_row["userId"])) != account_id:
+            if "userId" in input_row and str(
+                validate_capture_field(table_name, "userId", input_row["userId"])
+            ) != account_id:
                 raise CaptureError("ACCOUNT_MISMATCH")
             if report_fields and table_name in {"userSvtLeader", "userSvtGrand"}:
-                input_row = _flatten_support(input_row, grand=table_name == "userSvtGrand")
+                input_row = _flatten_support(
+                    table_name, input_row, grand=table_name == "userSvtGrand"
+                )
             output_row: dict[str, Value] = {}
             if table_name in {"userGame", "userLogin"}:
                 output_row["account_key"] = account
             for field in spec.fields:
                 if field.name not in input_row:
                     if field.required:
-                        raise CaptureError("REQUIRED_FIELD_MISSING")
+                        raise field_error(table_name, field.name)
                     continue
-                output_row[field.name] = _extract(field, input_row[field.name], key, account)
+                if report_fields and input_row[field.name] is None and not field.required:
+                    continue
+                output_row[field.name] = _extract(
+                    table_name, field, input_row[field.name], key, account
+                )
             if table_name == "userSvtLeader":
                 output_row["slot_key"] = f"{output_row['supportDeckId']}:{output_row['classId']}"
             primary = output_row[spec.key]
@@ -240,7 +250,10 @@ def parse_capture(
         warnings.append("MISSING_TABLES_PRESERVED")
     return Snapshot(
         (REPORT_SCHEMA_VERSION if report_fields else SCHEMA_VERSION)
-        if region == "CN" else "jp_capture.v2" if report_fields else "jp_capture.v1",
+        if region == "CN"
+        else "jp_capture.v2"
+        if report_fields
+        else "jp_capture.v1",
         region,
         account,
         timestamp,

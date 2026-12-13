@@ -109,7 +109,8 @@
       $("detail-prev").disabled = page <= 1; $("detail-next").disabled = page >= pages;
     } catch (error) {
       if (error.name === "AbortError" || current !== serial) return;
-      $("detail-status").textContent = ["STATISTICS_NOT_READY", "VISITOR_EXPIRED"].includes(error.code) ? "统计已过期，请重新扫码或导入文件。" : error.code === "REPORT_NOT_CONFIGURED" ? "请先准备统计字典，再查看明细。" : "明细读取失败，请点击上方按钮重试。";
+      const suffix = error.code ? ` (${error.code})` : "";
+      $("detail-status").textContent = ["STATISTICS_NOT_READY", "VISITOR_EXPIRED"].includes(error.code) ? "统计已过期，请重新扫码或导入文件。" : error.code === "REPORT_NOT_CONFIGURED" ? "请先准备统计字典，再查看明细。" : `明细读取失败，请点击上方按钮重试。${suffix}`;
     }
   }
   function show() {

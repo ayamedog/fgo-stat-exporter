@@ -16,8 +16,28 @@ REQUIRED_MODULES = (
     "fgo_local_exporter/local_api.pyc",
     "fgo_local_exporter/protocol.pyc",
     "fgo_local_exporter/resource_catalog.pyc",
+    "fgo_stat_core/features/capture_import/fields.pyc",
     "fgo_stat_core/features/report/calculator.pyc",
 )
+
+
+def verify_native_requirements(chaquopy_root):
+    """核验安卓原生扩展（如 pydantic_core）已正确链接 libpython3.13.so。"""
+    root = Path(chaquopy_root).resolve()
+    checked = 0
+    for imy in sorted(root.glob("requirements-*.imy")):
+        if imy.name == "requirements-common.imy":
+            continue
+        with zipfile.ZipFile(imy) as archive:
+            if "pydantic_core/_pydantic_core.so" not in archive.namelist():
+                continue
+            raw = archive.read("pydantic_core/_pydantic_core.so")
+            if b"libpython3.13.so" not in raw:
+                raise ValueError(
+                    f"PYDANTIC_CORE_LIBPYTHON_MISSING: {imy.name} 必须使用 wheels-linked 目录"
+                )
+            checked += 1
+    return checked
 
 
 def _unique_pairs(pairs):
@@ -67,6 +87,7 @@ def inject_pyc(chaquopy_root, prepared_dir):
         raise ValueError(f"BUILD_JSON_MISSING: {build_path}")
 
     pyc_files, pyc_dirs = collect_staged_pyc(prepared_dir)
+    verify_native_requirements(root)
     original_app = app_path.read_bytes()
     build_raw = build_path.read_bytes()
     build = json.loads(build_raw, object_pairs_hook=_unique_pairs)

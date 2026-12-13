@@ -2,15 +2,18 @@
 
 最近测试日期：2026-12-13，历史记录保留对应版本。
 
-## 2026-12-13：0.4.17 代理镜像拉取修复与报告同步
+## 2026-12-13：0.4.17 代理镜像拉取修复、Android 原生依赖修复与雷电模拟器真机实测
 
 - 公开字典拉取（`resource_catalog.py`）支持自动继承系统代理并在代理失效时回退直连，允许 HTTPS 重定向，同时对 Chaldea 数据优先走 `https://data.chaldea.center/` 镜像并回退 `raw.githubusercontent.com`。
 - 公开图片下载（`public_download.py`）改为默认遵循系统代理（失败回退直连）与重定向，并扩展跨区服公开素材路径（`CN/JP/NA/KR/TW`）。
-- B 服登录/抓包接口（`protocol.py`）保持优先直连，直连网络异常且本机存在系统代理时自动回退系统代理；Android 启动与手动更新资源前同步系统 HTTP 代理至 Python 环境（`MainActivity.java`、`mobile.py`）。
-- 同步报告计算器至 `summon.v5`（0 抽福袋过滤、福袋大于五星时保留含福袋占比、单条五星缺 `totalGetNum` 容错、0 抽明确提示）并修复未启用旧助战编队 `grandSvt=0` 掩盖冠位戴冠框的问题。
-- Ruff 检查通过，全量 pytest 566 项通过（含新增 `test_inject_android_pyc.py` 门禁测试）；已用新客户端链路拉取 2026-12-13 最新双区字典（`cn-jp-1797160048-ad2136c4dd-3c406c-163f99-9d583988`，38/38），重新构建 `0.4.17` Windows 单文件 EXE 与正式签名（`versionCode=20`）Android APK。
-- **Windows EXE 实包端到端验收通过**：在隔离目录启动成品 `FGO抓包软件-0.4.17.exe`（`--data-dir` 独立目录，无源码与外置协议文件），实测主窗口 `FGO 抓包统计 0.4.17` 正常打开、`/api/state` 返回 `app_version=0.4.17`、`qr_available=True`、`password_available=True`、`report_available=True`，国服 iOS（18,922 B）与安卓（18,920 B）真实官方二维码申请成功，合成抓包导入完成，报告渲染成功（`rule_id=cn-summon.v5`，`4.00%` 正常显示，无旧版 `未提供 · 等待对应数据` 误回退，HTML 49,119 B）且 `/api/export` 导出正常；期间亦观察到程序自动经由本机代理连接外部资源站。
-- **Android APK 实包修复与字节码核验通过**：复核初版 APK 时发现移除旧 pre-audit Gradle 钩子后 Chaquopy 未将预编译 `.pyc` 打入 `assets/chaquopy/app.imy`（仅剩静态资源）；已新增 `tools/inject_android_pyc.py` 并接入 `android/app/build.gradle` 的 `mergeDebugAssets` / `mergeReleaseAssets` 后置钩子重打正式签名包。解包核验最终 `FGO抓包软件-0.4.17.apk`：`assets/chaquopy/app.imy` 含全部 46 个预编译 `.pyc` 与 18 个静态文件（共 76 项，0 个 `.py` 源码），`assets/chaquopy/build.json` 中 `app.imy` SHA-1 与实际字节一致（`069cfdb342ede97f3e0b346e439ad7e9a4fe0a67`），`resource_catalog.pyc` / `public_download.pyc` / `mobile.pyc` / `protocol.pyc` / `calculator.pyc` 均已验证包含新版符号，`AndroidManifest.xml` 含 `ACCESS_NETWORK_STATE`，`apksigner verify`（`CN=FGO Stats`）与 16 KB `zipalign -c -P 16 4` 通过。本机当前未连接真机且未安装 Android 模拟器，安卓真机安装、扫码与保存仍待真机实测。
+- B 服登录/抓包接口（`protocol.py`）强化移动端与复杂网络下的取数稳定性：每次重试构建全新 `Request` 并附加 `Connection: close`，以 64 KB 分块读取配合总截止时间（`toplogin` 45 秒、其他 30 秒）与取消检测；扩大直连异常捕获至 `http.client.HTTPException` 与 `OSError`（不绕过 TLS 证书校验），且代理回退成功后在当前 `GameClient` 生命周期内记住可用通道，避免后续阶段重复等待直连超时。Android 端新增 `MainActivity.onResume()` 同步系统代理。
+- 同步 `fgo_stat_core` 与线上 `fgobot` 一致的真实账号解析兼容修复：新增 `features/capture_import/fields.py` 精确字段错误码，支持 `userSupportDeck.name` 含 `\u2028` 行分隔符、`userSvtGrand.script == []`、可选 `None` 字段与 `equipTarget` 空值；修复 `calculator.py` 未启用旧编队 `grandSvt` 过滤并升级至 `summon.v5`；`reports.py` 与 `gacha-records.js` 保留并展示 `STAT_FIELD_*` / `MASTER_*` / `FIELD_*` 明确错误码，不再统一吞成 `REPORT_BUILD_FAILED` / `DETAILS_DATA_INVALID`。
+- **修复 Android 致命原生依赖打包缺陷并固化构建门禁**：雷电模拟器 9 对比实测定位到初版 0.4.17 APK 使用了未链接 `libpython3.13.so` 的 `wheels` 目录而非 `wheels-linked`，导致 Android 运行期 `pydantic_core/_pydantic_core.so` 无法加载，引发 `/api/gachas` 返回 `500 LOCAL_PROCESS_FAILED` 且 `/api/report` 报 `REPORT_BUILD_FAILED`。现已改用 `-PwheelDir=E:\tools\deps\android-build\wheels-linked` 重新构建，并在 `tools/inject_android_pyc.py` 中新增 `verify_native_requirements()` 强拦截门禁及配套单测。
+- Ruff 检查通过，全量 pytest **570 项全部通过**（含 `test_inject_android_pyc.py` 原生链接门禁、`test_protocol_transport_errors.py` 代理回退/超时取消回归与 `test_master_names.py` 真实边界回归）。
+- **Windows EXE 实包端到端实测通过**：在隔离目录启动成品 `FGO抓包软件-0.4.17.exe`，实测 `/api/state`（`app_version=0.4.17`、`qr_available=True`、`password_available=True`、`report_available=True`、`engine_revision=1bc633ef0cc00514`）、国服 iOS（18,817 B）与安卓（19,140 B）真实官方二维码申请、含真实边界（`\u2028` 编成名、`script: []`、可选 `None`、冠位 `10001`、卡池 `5004483`）的抓包导入、`/api/gachas`（200 OK，2 条卡池记录，100 抽）、`/api/gachas/5004483/image`（200 OK，987,555 B PNG）、`/api/report`（`ready`，44,891 字符 HTML，含英灵召唤与冠位助战及原生助战图）及 `/api/export`（200 OK，1,617 B）全部通过。
+- **Android APK 静态审计 + 雷电模拟器 9（Android 9 x86_64 `emulator-5554`）完整实机实测通过**：
+  - 静态核验：`assets/chaquopy/app.imy` 含全部 47 个预编译 `.pyc` 与 18 个静态文件（0 个 `.py`），`build.json` SHA-1 匹配；`requirements-arm64-v8a.imy`（4,888,048 B）与 `requirements-x86_64.imy`（5,430,168 B）中的 `pydantic_core/_pydantic_core.so` 均已验证链接 `libpython3.13.so`；`apksigner verify`（`CN=FGO Stats`）与 16 KB `zipalign -c -P 16 4` 通过。
+  - 雷电模拟器 9 安装运行实测：正式签名 `FGO抓包软件-0.4.17.apk` 安装启动成功，经 `adb forward` 实测 `/api/state`（`app_version=0.4.17`、`engine_revision=1bc633ef0cc00514`）、国服 iOS（19,040 B）与安卓（19,929 B）实时官方二维码申请、同款边界抓包导入、`/api/gachas`（200 OK，2 条记录）、`/api/gachas/5004483/image`（200 OK，987,555 B PNG）、`/api/report`（`ready`，44,891 字符 HTML，含英灵召唤与冠位助战及原生助战图）、`/api/export`（200 OK，1,617 B）全部通过；WebView 正常启动稳定存活、`logcat` 零崩溃，且模拟器直连 B 服 iOS / 安卓游戏服均返回 `HTTP/1.1 200 OK`。真实账号扫码登录后的线上完整取数链路仍需用户在真实手机上完成最终核验。
 
 ## 2026-11-15：0.4.16 资源下载中断恢复
 

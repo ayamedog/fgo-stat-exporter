@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import http.client
 import json
 import re
 import ssl
@@ -256,6 +257,7 @@ class GameClient:
         self.game_url = SERVERS[server][1]
         # 优先直连官方接口避免无关代理触发风控；直连不通时再回退系统代理。
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        self._prefer_proxy = False
 
     @staticmethod
     def _system_proxy_opener():
@@ -270,67 +272,111 @@ class GameClient:
             return None
         return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect())
 
-    def _open_request(self, opener, request) -> bytes:
-        with opener.open(request, timeout=20) as response:
-            body = response.read(_LIMIT + 1)
-        if len(body) > _LIMIT:
-            raise ExportError("RESPONSE_LIMIT")
-        return body
-
-    def _request(self, url: str, fields: dict) -> bytes:
-        if not url.startswith((_SDK + "/", self.game_url + "/")):
-            raise ExportError("REMOTE_DESTINATION_REJECTED")
-        request = urllib.request.Request(
+    def _build_request(self, url: str, fields: dict) -> urllib.request.Request:
+        headers = {
+            "User-Agent": "Mozilla/5.0 BSGameSDK"
+            if url.startswith(_SDK)
+            else "Dalvik/2.1.0 (Linux; U; Android 9)",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Unity-Version": "2019.4.40f1",
+            "Connection": "close",
+        }
+        return urllib.request.Request(
             url,
             urllib.parse.urlencode(fields).encode(),
-            headers={
-                "User-Agent": "Mozilla/5.0 BSGameSDK"
-                if url.startswith(_SDK)
-                else "Dalvik/2.1.0 (Linux; U; Android 9)",
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-Unity-Version": "2019.4.40f1",
-            },
+            headers=headers,
         )
-        try:
-            return self._open_request(self._opener, request)
-        except (urllib.error.URLError, TimeoutError) as first_error:
-            if isinstance(first_error, urllib.error.HTTPError):
-                raise ExportError(f"REMOTE_HTTP_{int(first_error.code)}") from None
-            if (
-                isinstance(first_error, urllib.error.URLError)
-                and isinstance(first_error.reason, ssl.SSLCertVerificationError)
-            ):
-                raise ExportError("REMOTE_TLS_VERIFY_FAILED") from None
-            fallback = self._system_proxy_opener()
-            if fallback is not None:
-                try:
-                    return self._open_request(fallback, request)
-                except ExportError:
-                    raise
-                except urllib.error.HTTPError as error:
-                    raise ExportError(f"REMOTE_HTTP_{int(error.code)}") from None
-                except urllib.error.URLError as error:
-                    if isinstance(error.reason, ssl.SSLCertVerificationError):
-                        code = "REMOTE_TLS_VERIFY_FAILED"
-                    elif isinstance(error.reason, TimeoutError):
-                        code = "REMOTE_TIMEOUT"
-                    else:
-                        code = "REMOTE_REQUEST_FAILED"
+
+    def _open_request(
+        self,
+        opener,
+        request,
+        *,
+        timeout: float = 20,
+        deadline_seconds: float = 45,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bytes:
+        deadline = time.monotonic() + deadline_seconds
+        chunks = bytearray()
+        with opener.open(request, timeout=timeout) as response:
+            while len(chunks) <= _LIMIT:
+                if cancelled is not None and cancelled():
+                    raise ExportError("CANCELLED")
+                if time.monotonic() > deadline:
+                    raise TimeoutError("TOTAL_DEADLINE_EXCEEDED")
+                chunk = response.read(min(64 * 1024, _LIMIT + 1 - len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+        if len(chunks) > _LIMIT:
+            raise ExportError("RESPONSE_LIMIT")
+        return bytes(chunks)
+
+    @staticmethod
+    def _classify_transport_error(error: BaseException) -> str:
+        if isinstance(error, urllib.error.HTTPError):
+            return f"REMOTE_HTTP_{int(error.code)}"
+        if isinstance(error, ssl.SSLCertVerificationError) or (
+            isinstance(error, urllib.error.URLError)
+            and isinstance(error.reason, ssl.SSLCertVerificationError)
+        ):
+            return "REMOTE_TLS_VERIFY_FAILED"
+        if isinstance(error, TimeoutError) or (
+            isinstance(error, urllib.error.URLError) and isinstance(error.reason, TimeoutError)
+        ):
+            return "REMOTE_TIMEOUT"
+        return "REMOTE_REQUEST_FAILED"
+
+    def _request(
+        self,
+        url: str,
+        fields: dict,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        deadline_seconds: float = 30,
+    ) -> bytes:
+        if not url.startswith((_SDK + "/", self.game_url + "/")):
+            raise ExportError("REMOTE_DESTINATION_REJECTED")
+        proxy_opener = self._system_proxy_opener()
+        attempts = (
+            [(proxy_opener, True), (self._opener, False)]
+            if self._prefer_proxy and proxy_opener is not None
+            else [(self._opener, False)]
+            + ([(proxy_opener, True)] if proxy_opener is not None else [])
+        )
+        last_error: BaseException | None = None
+        for index, (opener, is_proxy) in enumerate(attempts):
+            try:
+                body = self._open_request(
+                    opener,
+                    self._build_request(url, fields),
+                    deadline_seconds=deadline_seconds,
+                    cancelled=cancelled,
+                )
+                if is_proxy:
+                    self._prefer_proxy = True
+                elif self._prefer_proxy:
+                    self._prefer_proxy = False
+                return body
+            except ExportError:
+                raise
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as err:
+                code = self._classify_transport_error(err)
+                if code.startswith("REMOTE_HTTP_") or code == "REMOTE_TLS_VERIFY_FAILED":
                     raise ExportError(code) from None
-                except TimeoutError:
-                    raise ExportError("REMOTE_TIMEOUT") from None
-                except Exception:
-                    raise ExportError("REMOTE_REQUEST_FAILED") from None
-            if isinstance(first_error, TimeoutError) or (
-                isinstance(first_error, urllib.error.URLError)
-                and isinstance(first_error.reason, TimeoutError)
-            ):
-                raise ExportError("REMOTE_TIMEOUT") from None
-            raise ExportError("REMOTE_REQUEST_FAILED") from None
-        except ExportError:
-            raise
-        except Exception:
-            raise ExportError("REMOTE_REQUEST_FAILED") from None
+                if cancelled is not None and cancelled():
+                    raise ExportError("CANCELLED") from None
+                last_error = err
+                if index + 1 < len(attempts):
+                    continue
+                raise ExportError(code) from None
+            except Exception:
+                raise ExportError("REMOTE_REQUEST_FAILED") from None
+        raise ExportError(
+            self._classify_transport_error(last_error)
+            if last_error is not None
+            else "REMOTE_REQUEST_FAILED"
+        )
 
     def _sdk(self, action: str, extra: dict | None = None) -> dict:
         params = dict(self.profile.sdk_base, timestamp=str(int(time.time() * 1000)))
@@ -403,8 +449,22 @@ class GameClient:
             raise ExportError("SDK_QR_POLL_FAILED")
         return state[code], {}
 
-    def _game(self, path: str, params: dict) -> tuple[dict, dict]:
-        root = decode_response(self._request(self.game_url + path, params))
+    def _game(
+        self,
+        path: str,
+        params: dict,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        deadline_seconds: float = 30,
+    ) -> tuple[dict, dict]:
+        root = decode_response(
+            self._request(
+                self.game_url + path,
+                params,
+                cancelled=cancelled,
+                deadline_seconds=deadline_seconds,
+            )
+        )
         responses = root.get("response")
         if not isinstance(responses, list) or len(responses) != 1:
             raise ExportError("GAME_RESPONSE_INVALID")
@@ -459,7 +519,11 @@ class GameClient:
                 rkchannel="24",
                 version="0",
             )
-            _, info = self._game("/rongame_beta/rgfate/60_member/logintomembercenter.php", member)
+            _, info = self._game(
+                "/rongame_beta/rgfate/60_member/logintomembercenter.php",
+                member,
+                cancelled=cancelled,
+            )
             member.clear()
             access = None
             for name in ("dateVer", "dataVer"):
@@ -486,7 +550,9 @@ class GameClient:
                 s="1",
                 rksdkid="1",
             )
-            _, login = self._game("/rongame_beta/rgfate/60_1001/login.php", params)
+            _, login = self._game(
+                "/rongame_beta/rgfate/60_1001/login.php", params, cancelled=cancelled
+            )
             params.clear()
             info.clear()
             stage("fetching_statistics")
@@ -508,7 +574,12 @@ class GameClient:
                 sgtag=str(login.get("sgtag", "")),
             )
             query = urllib.parse.urlencode({"_userId": str(login["sguid"]), "_key": "toplogin"})
-            root, _ = self._game("/rongame_beta/rgfate/60_1001/ac.php?" + query, params)
+            root, _ = self._game(
+                "/rongame_beta/rgfate/60_1001/ac.php?" + query,
+                params,
+                cancelled=cancelled,
+                deadline_seconds=45,
+            )
             params.clear()
             login.clear()
             stage("filtering_statistics")

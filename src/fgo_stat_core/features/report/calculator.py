@@ -611,6 +611,9 @@ class _Report:
 
     def support_grand_flag(self, row: dict[str, Value], issues: list[Issue]) -> bool | None:
         reference = row["userSvtId"]
+        if "grandSvt" in row and row["grandSvt"] not in {0, 1}:
+            issues.append("PARTIAL_SOURCE")
+            return None
         # FGO 服务端在戴冠后不会总是刷新未启用旧助战编队里的 grandSvt；
         # 实例位于权威表 userSvtGrand 时，以 userSvtGrand 自身记录为准。
         grand_flags = self.grand_table_flags.get(reference)

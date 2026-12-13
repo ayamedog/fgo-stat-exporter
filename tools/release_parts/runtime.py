@@ -60,6 +60,7 @@ CORE_MODULES = (
     "features/__init__.py",
     "features/capture_import/__init__.py",
     "features/capture_import/decoder.py",
+    "features/capture_import/fields.py",
     "features/capture_import/parser.py",
     "features/capture_import/schema.py",
     "features/report/__init__.py",

@@ -108,7 +108,7 @@ def native_panels(report: AnnualReport) -> tuple[NativePanel, ...]:
                 "ordinary",
                 f"{'普通' if group.kind == 'normal' else '活动'}助战 · 编组 {group.index}",
                 tuple(_slot(by_position[position]) for position in _POSITIONS),
-                group.name,
+                group.name.replace("\u2028", " ") if group.name is not None else None,
             )
         )
     if report.grand_supports is not None:

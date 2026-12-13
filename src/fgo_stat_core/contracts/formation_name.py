@@ -11,7 +11,7 @@ def validate_formation_name(value: object) -> str:
     if (
         not isinstance(value, str)
         or len(value) > 64
-        or any(unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" for char in value)
+        or any(unicodedata.category(char)[0] == "C" or char == "\u2029" for char in value)
         or len(value.encode("utf-8")) > 256
     ):
         raise ValueError("FORMATION_NAME_INVALID")

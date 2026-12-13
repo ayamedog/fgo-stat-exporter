@@ -18,7 +18,7 @@ def test_every_game_login_stage_uses_the_selected_role_server(server, expected_h
     client = GameClient(GameProfile("test", {}, "synthetic", "synthetic", "synthetic"), server)
     requests = []
 
-    def response(url, fields):
+    def response(url, fields, **_kwargs):
         requests.append(url)
         assert url.startswith(expected_host + "/")
         if url.endswith("logintomembercenter.php"):

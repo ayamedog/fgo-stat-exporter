@@ -41,7 +41,6 @@ def test_only_v2_name_survives_no_account_text_fallback(minimal_capture, encode_
 @pytest.mark.parametrize(
     "name",
     [
-        None,
         1,
         True,
         [],
@@ -53,15 +52,21 @@ def test_only_v2_name_survives_no_account_text_fallback(minimal_capture, encode_
 )
 def test_invalid_input_rejected_without_echo(minimal_capture, encode_capture, hmac_key, name):
     root = named_capture(minimal_capture, name)
-    with pytest.raises(CaptureError, match="^FIELD_VALUE_INVALID$"):
+    with pytest.raises(CaptureError, match="^STAT_FIELD_USERGAME_NAME$"):
         parse_capture(encode_capture(root), hmac_key, report_fields=True)
     with pytest.raises(ValueError, match="^MASTER_NAME_INVALID$"):
         validate_master_name(name)
-    # None 在报告中表示缺项；仅抓包显式错误类型会拒绝。
-    if name is not None:
-        with pytest.raises(ValidationError) as exc:
-            AccountOverview(created_day=date(2020, 1, 1), tenure_days=1, master_name=name)
-        assert "bad" not in str(exc.value)
+    with pytest.raises(ValidationError) as exc:
+        AccountOverview(created_day=date(2020, 1, 1), tenure_days=1, master_name=name)
+    assert "bad" not in str(exc.value)
+
+
+def test_optional_none_master_name_is_omitted(minimal_capture, encode_capture, hmac_key):
+    root = named_capture(minimal_capture, None)
+    snapshot = parse_capture(encode_capture(root), hmac_key, report_fields=True)
+    assert "name" not in snapshot.tables["userGame"][0]
+    with pytest.raises(ValueError, match="^MASTER_NAME_INVALID$"):
+        validate_master_name(None)
 
 
 @pytest.mark.parametrize("name", ["<script>alert('x')</script>", '<img src=x onerror="x"> &'])
@@ -127,3 +132,17 @@ def test_multiline_and_unicode_symbols_survive_report_round_trip(
         '<bdi class="master-name" dir="auto">' + html.escape(name, quote=True) + "</bdi>" in output
     )
     assert name not in repr(snapshot) and name not in repr(report.account.value)
+
+
+def test_line_separator_deck_name_and_empty_grand_script_parse_cleanly(
+    minimal_capture, encode_capture, hmac_key
+):
+    root = named_capture(minimal_capture, "演示昵称")
+    tables = root["cache"]["replaced"]
+    tables["userSupportDeck"] = [{"supportDeckId": 1, "name": "通常编成\u2028一队"}]
+    tables["userSvtGrand"] = [{"grandGraphId": 1, "userSvtId": 1, "script": []}]
+    snapshot = parse_capture(encode_capture(root), hmac_key, report_fields=True)
+    assert snapshot.tables["userSupportDeck"][0]["name"] == "通常编成\u2028一队"
+    assert "script" not in snapshot.tables["userSvtGrand"][0]
+    report = build_report(snapshot, None, generated_at=snapshot.captured_at)
+    assert report.account.value.master_name == "演示昵称"

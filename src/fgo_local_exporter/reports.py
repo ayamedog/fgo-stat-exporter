@@ -107,7 +107,13 @@ class ReportBuilder:
             return build_gacha_history(snapshot, self.master(snapshot.region))
         except ExportError:
             raise
-        except Exception:
+        except Exception as error:
+            code = getattr(error, "code", "")
+            if isinstance(code, str) and (
+                code.startswith(("STAT_FIELD_", "MASTER_"))
+                or code in {"DETAILS_LIMIT", "DETAILS_DATA_INVALID"}
+            ):
+                raise ExportError(code) from None
             raise ExportError("DETAILS_DATA_INVALID") from None
 
     def gacha_image(self, details, gacha_id):
@@ -275,13 +281,21 @@ class ReportBuilder:
                 "REPORT_DATA_INVALID",
                 "MASTER_DATA_INVALID",
                 "MASTER_REGION_MISMATCH",
+                "MASTER_MANIFEST_INCOMPLETE",
+                "MASTER_HASH_MISMATCH",
+                "MASTER_FILE_INVALID",
                 "REPORT_NATIVE_FONT_MISSING",
                 "REPORT_FONT_CONFIG_INVALID",
                 "REPORT_ASSET_CACHE_INVALID",
                 "REPORT_ASSET_LIMIT",
                 "REPORT_ASSET_PATH_INVALID",
+                "FIELD_VALUE_INVALID",
+                "FIELD_TYPE_INVALID",
+                "REQUIRED_FIELD_MISSING",
             }
-            raise ExportError(code if code in allowed else "REPORT_BUILD_FAILED") from None
+            if isinstance(code, str) and (code in allowed or code.startswith("STAT_FIELD_")):
+                raise ExportError(code) from None
+            raise ExportError("REPORT_BUILD_FAILED") from None
 
 
 async def _prepare_images(specs, cache, cancelled, progress, *, timeout=60):
