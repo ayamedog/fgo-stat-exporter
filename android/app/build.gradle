@@ -58,7 +58,7 @@ dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
 }
 
-// 在生成依赖归档前排除测试、类型声明和扩展源码。
+// 在生成依赖归档前排除测试、类型声明和扩展源码，并在合并资源后注入预编译 .pyc 模块。
 afterEvaluate {
     ['Debug', 'Release'].each { variant ->
         tasks.named("generate${variant}PythonRequirementsAssets").configure {
@@ -68,6 +68,20 @@ afterEvaluate {
                     spec.commandLine providers.gradleProperty('buildPython').get(),
                         rootProject.file('../tools/clean_android_runtime.py').path,
                         layout.buildDirectory.dir("python/pip/${variant.toLowerCase()}").get().asFile.path
+                }
+            }
+        }
+        tasks.named("merge${variant}Assets").configure {
+            inputs.file(rootProject.file('../tools/inject_android_pyc.py'))
+            inputs.dir(file(prepared + '/python'))
+            doLast {
+                project.exec { spec ->
+                    spec.commandLine providers.gradleProperty('buildPython').get(),
+                        rootProject.file('../tools/inject_android_pyc.py').path,
+                        '--chaquopy-root',
+                        layout.buildDirectory.dir("intermediates/assets/${variant.toLowerCase()}/merge${variant}Assets/chaquopy").get().asFile.path,
+                        '--prepared-dir',
+                        prepared
                 }
             }
         }

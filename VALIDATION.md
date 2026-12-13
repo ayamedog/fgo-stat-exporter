@@ -8,7 +8,9 @@
 - 公开图片下载（`public_download.py`）改为默认遵循系统代理（失败回退直连）与重定向，并扩展跨区服公开素材路径（`CN/JP/NA/KR/TW`）。
 - B 服登录/抓包接口（`protocol.py`）保持优先直连，直连网络异常且本机存在系统代理时自动回退系统代理；Android 启动与手动更新资源前同步系统 HTTP 代理至 Python 环境（`MainActivity.java`、`mobile.py`）。
 - 同步报告计算器至 `summon.v5`（0 抽福袋过滤、福袋大于五星时保留含福袋占比、单条五星缺 `totalGetNum` 容错、0 抽明确提示）并修复未启用旧助战编队 `grandSvt=0` 掩盖冠位戴冠框的问题。
-- Ruff 检查通过，全量 pytest 563 项通过；已用新客户端链路拉取 2026-12-13 最新双区字典（`cn-jp-1797160048-ad2136c4dd-3c406c-163f99-9d583988`，38/38），重新构建 `0.4.17` Windows 单文件 EXE 与正式签名（`versionCode=20`）Android APK，APK 签名与 16 KB 对齐校验通过。
+- Ruff 检查通过，全量 pytest 566 项通过（含新增 `test_inject_android_pyc.py` 门禁测试）；已用新客户端链路拉取 2026-12-13 最新双区字典（`cn-jp-1797160048-ad2136c4dd-3c406c-163f99-9d583988`，38/38），重新构建 `0.4.17` Windows 单文件 EXE 与正式签名（`versionCode=20`）Android APK。
+- **Windows EXE 实包端到端验收通过**：在隔离目录启动成品 `FGO抓包软件-0.4.17.exe`（`--data-dir` 独立目录，无源码与外置协议文件），实测主窗口 `FGO 抓包统计 0.4.17` 正常打开、`/api/state` 返回 `app_version=0.4.17`、`qr_available=True`、`password_available=True`、`report_available=True`，国服 iOS（18,922 B）与安卓（18,920 B）真实官方二维码申请成功，合成抓包导入完成，报告渲染成功（`rule_id=cn-summon.v5`，`4.00%` 正常显示，无旧版 `未提供 · 等待对应数据` 误回退，HTML 49,119 B）且 `/api/export` 导出正常；期间亦观察到程序自动经由本机代理连接外部资源站。
+- **Android APK 实包修复与字节码核验通过**：复核初版 APK 时发现移除旧 pre-audit Gradle 钩子后 Chaquopy 未将预编译 `.pyc` 打入 `assets/chaquopy/app.imy`（仅剩静态资源）；已新增 `tools/inject_android_pyc.py` 并接入 `android/app/build.gradle` 的 `mergeDebugAssets` / `mergeReleaseAssets` 后置钩子重打正式签名包。解包核验最终 `FGO抓包软件-0.4.17.apk`：`assets/chaquopy/app.imy` 含全部 46 个预编译 `.pyc` 与 18 个静态文件（共 76 项，0 个 `.py` 源码），`assets/chaquopy/build.json` 中 `app.imy` SHA-1 与实际字节一致（`069cfdb342ede97f3e0b346e439ad7e9a4fe0a67`），`resource_catalog.pyc` / `public_download.pyc` / `mobile.pyc` / `protocol.pyc` / `calculator.pyc` 均已验证包含新版符号，`AndroidManifest.xml` 含 `ACCESS_NETWORK_STATE`，`apksigner verify`（`CN=FGO Stats`）与 16 KB `zipalign -c -P 16 4` 通过。本机当前未连接真机且未安装 Android 模拟器，安卓真机安装、扫码与保存仍待真机实测。
 
 ## 2026-11-15：0.4.16 资源下载中断恢复
 
