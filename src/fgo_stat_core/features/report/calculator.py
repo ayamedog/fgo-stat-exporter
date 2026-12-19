@@ -105,6 +105,16 @@ class _Report:
             raise _Missing
         return rows
 
+    def card_rows(self, issues: list[Issue] | None = None) -> TableRows:
+        """按实例查找时单独判断引用，合计时还要标记保管室缺失。"""
+        cards = self.rows("userSvt")
+        storage = self.snapshot.tables.get("userSvtStorage")
+        if storage is None:
+            if issues is not None:
+                issues.append("PARTIAL_SOURCE")
+            return cards
+        return cards + storage
+
     def metric[T](
         self,
         value: T | None,
@@ -238,7 +248,7 @@ class _Report:
         )
         try:
             game = self.rows("userGame", ("pushUserSvtId", "favoriteUserSvtId"))[0]
-            cards = {r["id"]: r for t in _CARD_TABLES for r in self.rows(t)}
+            cards = {r["id"]: r for r in self.card_rows()}
             collections = {r["svtId"]: r for r in self.snapshot.tables.get("userSvtCollection", ())}
             selected: dict[str, list[Literal["push", "favorite"]]] = {}
             issues: list[Issue] = []
@@ -297,10 +307,10 @@ class _Report:
             available = [s for s in svts.values() if s.playable and s.released]
             counts = Counter(svts[sid].rarity for sid in owned)
             all_counts = Counter(s.rarity for s in available)
+            issues: list[Issue] = []
             np = sum(
                 _int(r, "treasureDeviceLv1")
-                for t in _CARD_TABLES
-                for r in self.rows(t)
+                for r in self.card_rows(issues)
                 if (s := svts.get(_int(r, "svtId"))) and s.playable and s.rarity == 5
             )
             unknown = any(
@@ -324,9 +334,9 @@ class _Report:
                 ),
                 by_class=dict(Counter(svts[sid].class_group for sid in owned)),
             )
-            return self.metric(
-                result, sources, "collection", ("MASTER_DATA_MISSING",) if unknown else ()
-            )
+            if unknown:
+                issues.append("MASTER_DATA_MISSING")
+            return self.metric(result, sources, "collection", tuple(issues))
         except _Missing:
             return self.metric(None, sources, "collection")
 
@@ -339,10 +349,10 @@ class _Report:
             ces = {
                 sid: ce for sid, ce in self.master.craft_essences.items() if ce.bond and ce.released
             }
+            issues: list[Issue] = []
             years = Counter(
                 self.local_date(_int(r, "createdAt")).year
-                for t in _CARD_TABLES
-                for r in self.rows(t)
+                for r in self.card_rows(issues)
                 if _int(r, "svtId") in ces
             )
             result = BondHistory(
@@ -354,7 +364,7 @@ class _Report:
                     YearCount(year=y, count=n) for y, n in sorted(years.items())
                 ),
             )
-            return self.metric(result, sources, "bond")
+            return self.metric(result, sources, "bond", tuple(issues))
         except _Missing:
             return self.metric(None, sources, "bond")
 
@@ -794,11 +804,15 @@ class _Report:
                         not isinstance(ids, tuple)
                         or len(ids) > 10
                         or any(type(i) is not int or i < 0 for i in ids)
-                        or len(set(ids)) != len(ids)
                     ):
                         issues.append("CAPTURE_FIELD_MISSING")
                         continue
-                for index, deck_id in enumerate((i for i in ids if i > 0), 1):
+                # 0 是未分配的编组位，可以重复。仅校验同一类别内实际选中的编组。
+                selected_ids = tuple(i for i in ids if i > 0)
+                if len(set(selected_ids)) != len(selected_ids):
+                    issues.append("CAPTURE_FIELD_MISSING")
+                    continue
+                for index, deck_id in enumerate(selected_ids, 1):
                     slots: list[SupportSlot] = []
                     for class_id, position in enumerate(positions):
                         row = by_slot.get((deck_id, class_id))
@@ -951,14 +965,12 @@ class _Report:
                 if kind == "grail":
                     consumed = sum(
                         max(0, _int(r, "exceedCount") - (2 if _int(r, "svtId") == 800100 else 0))
-                        for t in _CARD_TABLES
-                        for r in self.rows(t)
+                        for r in self.card_rows(issues)
                     )
                 elif kind == "crystal":
                     active = sum(
                         _int(r, k) == 10
-                        for t in _CARD_TABLES
-                        for r in self.rows(t)
+                        for r in self.card_rows(issues)
                         for k in ("skillLv1", "skillLv2", "skillLv3")
                     )
                     append_rows = self.rows(
