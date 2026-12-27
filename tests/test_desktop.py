@@ -90,7 +90,7 @@ def test_desktop_page_uses_local_privacy_text_without_automatic_emulator_read(tm
         assert "数据仅在本机临时处理" in page
         assert "desktop-login-state" not in page
         assert "字典保存位置" in page
-        assert "下载统计 JSON（可导入 Chaldea）" in page
+        assert "下载原始 JSON" in page
         assert "首次读取原版 APK" not in page
         assert "从模拟器读取" not in page
         assert 'id="desktop-progress"' in page
@@ -149,6 +149,7 @@ def test_json_saved_only_after_explicit_local_save_dialog(tmp_path, region, pref
         bridge.connect(csrf)
         session = bridge._session
         session.export = b'{"synthetic_statistics":true}'
+        session.original = b'{"original":true}'
         session.phase = "complete"
         session.server = "ios"
         session.preview = {"region": region}
@@ -157,12 +158,12 @@ def test_json_saved_only_after_explicit_local_save_dialog(tmp_path, region, pref
 
         class Window:
             def create_file_dialog(self, *args, **kwargs):
-                assert kwargs["save_filename"].startswith(prefix + "-statistics-")
+                assert kwargs["save_filename"].startswith(prefix + "-original-")
                 return str(target)
 
         bridge._window = Window()
         assert bridge.save_json()["saved"]
-        assert target.read_bytes() == session.export
+        assert target.read_bytes() == session.original != session.export
         assert bridge.save_json()["error"] == "EXPORT_PATH_EXISTS"
         session.clear()
         assert bridge.save_json()["error"] == "STATISTICS_NOT_READY"

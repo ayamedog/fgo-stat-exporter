@@ -20,7 +20,8 @@ def runtime_with_report():
         lock=threading.RLock(),
         document=object(),
         report_version="current",
-        export=b'{"synthetic":true}',
+        export=b'{"filtered":true}',
+        original=b'{"synthetic":true}',
         state=lambda: None,
     )
     runtime._session = session
@@ -30,7 +31,7 @@ def runtime_with_report():
 def test_mobile_export_requires_current_memory_data():
     runtime, session = runtime_with_report()
     assert runtime.export_json() == b'{"synthetic":true}'
-    session.export = b""
+    session.original = b""
     with pytest.raises(ExportError, match="STATISTICS_NOT_READY"):
         runtime.export_json()
 

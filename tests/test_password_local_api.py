@@ -56,7 +56,7 @@ def test_synthetic_password_challenge_and_generation_isolation(app, monkeypatch)
 
         def statistics(self, user, progress, cancelled):
             progress("fetching_statistics")
-            return b"synthetic-statistics", {"region": "CN"}
+            return b"synthetic-statistics", {"region": "CN"}, b"synthetic-original"
 
     monkeypatch.setattr("fgo_local_exporter.sessions.GameClient", Client)
     client, headers = visitor(app)
@@ -98,6 +98,8 @@ def test_synthetic_password_challenge_and_generation_isolation(app, monkeypatch)
     assert post(client, "/api/password/verify", headers, verify).status_code == 200
     state = wait_state(client, {"complete", "error"})
     assert state["phase"] == "complete"
+    assert client.get("/api/export", base_url=ORIGIN).data == b"synthetic-original"
+    assert other.get("/api/export", base_url=ORIGIN).status_code == 409
     assert result == verify["result"]
     assert post(client, "/api/password/verify", headers, verify).status_code == 409
     assert "synthetic-password" not in repr(state)

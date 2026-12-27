@@ -25,7 +25,7 @@ _MESSAGES = {
     "game_handoff": "游戏授权已通过，正在连接 FGO…",
     "game_initialization": "正在初始化游戏登录…",
     "fetching_statistics": "正在读取游戏统计…",
-    "filtering_statistics": "正在提取统计所需字段…",
+    "filtering_statistics": "正在准备原始 JSON 和统计预览…",
     "complete": "统计已就绪，请核对区服、昵称和等级后保存。",
     "expired": "二维码已过期，请重新生成。",
     "cleared": "本次二维码和统计已清除。",
@@ -52,7 +52,8 @@ class LoginSession:
         self.cancel = threading.Event()
         self.auth = {}
         self.svg = b""
-        self.export = b""
+        self.export = b""  # 统计与报告专用
+        self.original = b""  # 用户主动保存的原始 JSON
         self.preview = None
         self.expires = 0.0
         self.phase = "preparing"
@@ -64,11 +65,16 @@ class LoginSession:
             self.generation += 1
             self.cancel.set()
             self.auth.clear()
-            self.svg, self.export = (b"", b"")
+            self.svg, self.export, self.original = b"", b"", b""
             self.preview = None
             self.expires = 0.0
             self.phase, self.error = ("cleared", "")
             self.server = ""
+
+    def _accept_data(self, body, preview, original):
+        """调用方持会话锁，统计和下载内容属于同一次取数。"""
+        preview["sha256"] = hashlib.sha256(original).hexdigest()
+        self.export, self.preview, self.original = body, preview, original
 
     def state(self):
         with self.lock:
@@ -87,7 +93,7 @@ class LoginSession:
                 "has_qr": bool(self.svg),
                 "generation": self.generation,
                 "preview": self.preview,
-                "download_ready": bool(self.export),
+                "download_ready": bool(self.original),
                 "remaining_seconds": max(0, int(self.expires - time.monotonic())),
                 "server": self.server,
                 "server_name": ("日服" if self.preview.get("region") == "JP" else "国服")
@@ -147,13 +153,11 @@ class LoginSession:
                         self.auth = user
                         self.phase = "game_handoff"
                         self.svg = b""
-                    body, preview = client.statistics(user, progress, cancelled)
+                    body, preview, original = client.statistics(user, progress, cancelled)
                     with self.lock:
                         if cancelled():
                             return
-                        self.export = body
-                        self.preview = preview
-                        self.preview["sha256"] = hashlib.sha256(body).hexdigest()
+                        self._accept_data(body, preview, original)
                         self.svg = b""
                         self.phase = "complete"
                         self.expires = time.monotonic() + _EXPORT_TTL
@@ -175,7 +179,7 @@ class LoginSession:
                     self.error = (
                         error.code if isinstance(error, ExportError) else "LOCAL_PROCESS_FAILED"
                     )
-                    self.export, self.svg, self.preview = (b"", b"", None)
+                    self.export, self.svg, self.preview, self.original = b"", b"", None, b""
         finally:
             user.clear()
             with self.lock:

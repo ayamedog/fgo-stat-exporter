@@ -281,12 +281,12 @@ class DesktopBridge:
     def save_json(self):
         session = self._ready_session()
         with session.lock:
-            if not session.export:
+            if not session.original:
                 raise ExportError("STATISTICS_NOT_READY")
-            raw, server = session.export, session.server
+            raw, server = session.original, session.server
             prefix = "fgo-jp" if session.preview.get("region") == "JP" else f"fgo-cn-{server}"
         return self._save(
-            raw, f"{prefix}-statistics-{secrets.token_hex(3)}.json", "统计文件 (*.json)"
+            raw, f"{prefix}-original-{secrets.token_hex(3)}.json", "原始 JSON (*.json)"
         )
 
     @_safe

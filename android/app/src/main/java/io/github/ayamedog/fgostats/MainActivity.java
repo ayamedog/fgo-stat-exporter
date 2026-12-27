@@ -212,7 +212,7 @@ public final class MainActivity extends Activity {
                     if (args.length() != 0) throw new IllegalArgumentException();
                     openRepository(id, reply); return;
                 case "save_json":
-                    save(runtime.callAttr("export_json").toJava(byte[].class), "fgo-statistics.json", "application/json", id, reply); return;
+                    save(runtime.callAttr("export_json").toJava(byte[].class), "fgo-original.json", "application/json", id, reply); return;
                 case "save_image": {
                     String name = args.getString(1);
                     if (!name.matches("fgo-(cn-(ios|android)|jp)-report(-[0-9]{2})?\\.jpg"))

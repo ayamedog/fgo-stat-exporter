@@ -1,4 +1,4 @@
-"""只导出统计所需的协议字段，原始响应和登录凭据不进入结果。"""
+"""分开处理本人下载的原始 JSON 和报告所需的白名单数据。"""
 
 import base64
 import gzip
@@ -11,7 +11,14 @@ from typing import Any
 
 from fgo_local_exporter.errors import ExportError
 
-__all__ = ["TABLE_FIELDS", "FIELD_ERROR_REASONS", "decode_response", "export_statistics"]
+__all__ = [
+    "TABLE_FIELDS",
+    "FIELD_ERROR_REASONS",
+    "decode_response",
+    "decode_document",
+    "prepare_capture",
+    "export_statistics",
+]
 _CARD = (
     "id svtId lv exp limitCount adjustHp adjustAtk skillLv1 skillLv2 skillLv3 "
     "treasureDeviceLv1 exceedCount hp atk isLock status createdAt dispLimitCount transformVal"
@@ -167,17 +174,24 @@ def _limits(root):
 
 
 def decode_response(raw: bytes) -> dict:
+    return decode_document(raw)[0]
+
+
+def decode_document(raw: bytes) -> tuple[dict, bytes]:
+    """返回解析树与解码后的原文，保留空白、顺序和数字写法。"""
     try:
         for _ in range(5):
             if len(raw) > _DECODE_LIMIT:
                 raise ExportError("RESPONSE_LIMIT")
-            raw = raw.strip()
+            document = raw
+            # 二进制校验尾部可能恰好是空白字节。
+            raw = raw.lstrip()
             if raw.startswith((b"{", b"\xef\xbb\xbf{")):
                 root = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_pairs)
                 _limits(root)
                 if not isinstance(root, dict):
                     raise ExportError("RESPONSE_INVALID")
-                return root
+                return root, document
             if raw.startswith(b"\x1f\x8b"):
                 with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gzip_stream:
                     raw = gzip_stream.read(_DECODE_LIMIT + 1)
@@ -189,7 +203,7 @@ def decode_response(raw: bytes) -> dict:
             elif b"%" in raw:
                 raw = urllib.parse.unquote_to_bytes(raw)
             else:
-                raw = base64.b64decode(raw, validate=True)
+                raw = base64.b64decode(raw.rstrip(), validate=True)
     except ExportError:
         raise
     except (ValueError, UnicodeError, OSError, RecursionError, zlib.error):
@@ -217,6 +231,24 @@ def _safe_field(name, value):
             raise ExportError("STATISTICS_REGION_UNSUPPORTED")
         return value
     return _number(value)
+
+
+def prepare_capture(
+    root: dict, document: bytes, *, allow_jp: bool = False
+) -> tuple[bytes, dict, bytes]:
+    """先校验成功登录。原文仅供本人保存，报告只接收第一个返回值。"""
+    body, preview = export_statistics(root, allow_jp=allow_jp)
+    preview["bytes"] = len(document)
+    cache = root["cache"]
+    preview["original_tables"] = len(
+        {
+            name
+            for part in ("replaced", "updated", "deleted")
+            if isinstance(cache.get(part), dict)
+            for name in cache[part]
+        }
+    )
+    return body, preview, document
 
 
 def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dict]:

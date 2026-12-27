@@ -113,7 +113,7 @@
     event.preventDefault();
     try {
       const result = await command("save_json");
-      notice(result.saved ? `统计 JSON 已保存：${result.name}` : "已取消保存，没有写入文件。");
+      notice(result.saved ? `原始 JSON 已保存：${result.name}` : "已取消保存，没有写入文件。");
       await refresh();
     } catch (error) { notice(error.message); }
   });

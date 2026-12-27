@@ -44,10 +44,12 @@ def test_mobile_shop_updates_survive_export_reimport_and_rendering(
     minimal_capture, hmac_key, region
 ):
     root = artificial(minimal_capture, region=region)
-    body, preview = bounded_import(json.dumps(root).encode())
+    body, preview, original = bounded_import(json.dumps(root).encode())
+    assert original == json.dumps(root).encode()
     assert preview["region"] == region and b"ARTIFICIAL_EXCLUDED_SECRET" not in body
     assert "userShop" not in json.loads(body)["cache"]["replaced"]
-    again, _ = bounded_import(body)
+    again, _, saved = bounded_import(body)
+    assert saved == body
     assert again == body
     snapshot = parse_capture(body, hmac_key, report_fields=True, allow_jp=True)
     master = ReportMasterData(
@@ -82,7 +84,7 @@ def test_identical_account_numbers_have_different_region_pseudonyms(minimal_capt
 
 
 def test_grand_keeps_eleven_columns_and_servants_actual_classes(minimal_capture, hmac_key):
-    raw, _ = bounded_import(json.dumps(artificial(minimal_capture)).encode())
+    raw, _, _ = bounded_import(json.dumps(artificial(minimal_capture)).encode())
     snapshot = parse_capture(raw, hmac_key, report_fields=True, allow_jp=True)
     report = build_report(snapshot, None, generated_at=snapshot.captured_at)
     entries = tuple(
@@ -121,7 +123,7 @@ def test_grand_keeps_eleven_columns_and_servants_actual_classes(minimal_capture,
 def test_missing_shop_remains_unknown(minimal_capture, hmac_key):
     root = artificial(minimal_capture)
     root["cache"]["updated"].pop("userShop")
-    raw, _ = bounded_import(json.dumps(root).encode())
+    raw, _, _ = bounded_import(json.dumps(root).encode())
     snapshot = parse_capture(raw, hmac_key, report_fields=True, allow_jp=True)
     master = ReportMasterData("artificial.v1", snapshot.captured_at, region="JP")
     report = build_report(snapshot, master, generated_at=snapshot.captured_at)

@@ -1,10 +1,10 @@
-"""原文件只经匿名管道进入有界子进程，stdout 只输出白名单结果。"""
+"""有界导入进程，统计数据和原始 JSON 分段通过匿名管道返回。"""
 
 import json
 import sys
 
 from fgo_local_exporter.errors import ExportError
-from fgo_local_exporter.statistics import decode_response, export_statistics
+from fgo_local_exporter.statistics import decode_document, prepare_capture
 
 __all__ = ["main"]
 
@@ -20,12 +20,16 @@ def main():
         raw = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
         if not raw or len(raw) > 16 * 1024 * 1024:
             raise ExportError("INPUT_TOO_LARGE")
-        body, preview = export_statistics(decode_response(raw), allow_jp=True)
+        body, preview, original = prepare_capture(*decode_document(raw), allow_jp=True)
         raw = None
         header = json.dumps(preview, ensure_ascii=False).encode()
         if len(header) > 32768 or len(body) > 32 * 1024 * 1024:
             raise ExportError("STATISTICS_LIMIT")
-        output = b"O" + len(header).to_bytes(4, "big") + header + body
+        output = b"J" + len(header).to_bytes(4, "big") + len(body).to_bytes(4, "big")
+        for part in (output, header, body, original):
+            sys.stdout.buffer.write(part)
+        sys.stdout.buffer.flush()
+        return
     except BaseException as error:
         code = error.code if isinstance(error, ExportError) else "IMPORT_INVALID"
         output = b"E" + code.encode("ascii")

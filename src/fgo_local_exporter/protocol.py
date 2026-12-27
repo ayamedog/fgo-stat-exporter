@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from fgo_local_exporter.errors import ExportError
 from fgo_local_exporter.game_profile import GameProfile
-from fgo_local_exporter.statistics import decode_response, export_statistics
+from fgo_local_exporter.statistics import decode_document, prepare_capture
 
 __all__ = ["SERVERS", "GameClient"]
 _SDK = "https://line3-sdk-center-login-sh.biligame.net"
@@ -456,8 +456,8 @@ class GameClient:
         *,
         cancelled: Callable[[], bool] | None = None,
         deadline_seconds: float = 30,
-    ) -> tuple[dict, dict]:
-        root = decode_response(
+    ) -> tuple[dict, dict, bytes]:
+        root, document = decode_document(
             self._request(
                 self.game_url + path,
                 params,
@@ -476,10 +476,10 @@ class GameClient:
             )
         if not isinstance(row.get("success"), dict):
             raise ExportError("GAME_RESPONSE_INVALID")
-        return root, row["success"]
+        return root, row["success"], document
 
-    def statistics(self, user: dict, progress, cancelled) -> tuple[bytes, dict]:
-        """所有凭据只在此调用的内存中存活，调用结束后清除会话引用。"""
+    def statistics(self, user: dict, progress, cancelled) -> tuple[bytes, dict, bytes]:
+        """前置授权数据用完即清理，仅最终成功的游戏响应可供用户保存。"""
         member = params = info = login = None
         try:
             uid, access = str(user.get("uid", "")), user.get("access_key")
@@ -519,7 +519,7 @@ class GameClient:
                 rkchannel="24",
                 version="0",
             )
-            _, info = self._game(
+            _, info, _ = self._game(
                 "/rongame_beta/rgfate/60_member/logintomembercenter.php",
                 member,
                 cancelled=cancelled,
@@ -550,7 +550,7 @@ class GameClient:
                 s="1",
                 rksdkid="1",
             )
-            _, login = self._game(
+            _, login, _ = self._game(
                 "/rongame_beta/rgfate/60_1001/login.php", params, cancelled=cancelled
             )
             params.clear()
@@ -574,7 +574,7 @@ class GameClient:
                 sgtag=str(login.get("sgtag", "")),
             )
             query = urllib.parse.urlencode({"_userId": str(login["sguid"]), "_key": "toplogin"})
-            root, _ = self._game(
+            root, _, document = self._game(
                 "/rongame_beta/rgfate/60_1001/ac.php?" + query,
                 params,
                 cancelled=cancelled,
@@ -583,7 +583,7 @@ class GameClient:
             params.clear()
             login.clear()
             stage("filtering_statistics")
-            return export_statistics(root)
+            return prepare_capture(root, document)
         except ExportError:
             raise
         except (KeyError, TypeError, ValueError):

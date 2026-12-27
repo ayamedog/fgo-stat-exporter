@@ -95,7 +95,7 @@ const FgoCaptchaIsolation = (() => {
     REPORT_EXPIRED: "这份报告已清除或过期，请重新生成。",
     REPORT_IMAGE_MISSING: "部分统计图片尚未下载，请检查网络后重新生成。",
     REPORT_IMAGES_PARTIAL: "部分公开图片暂不可用，统计内容已生成；助战图片不全时保留文字布局，稍后重新生成可补齐图片。",
-    REPORT_BUILD_FAILED: "报告未能完成，请保留错误码供排查。统计 JSON 仍可单独下载。",
+    REPORT_BUILD_FAILED: "报告未能完成，请保留错误码供排查。原始 JSON 仍可单独下载。",
     REMOTE_REQUEST_FAILED: "暂时无法连接官方服务，请稍后重新生成二维码。",
     REMOTE_TLS_VERIFY_FAILED: "连接官方服务时未能通过证书校验，请核对系统时间后重试。",
     REMOTE_TIMEOUT: "官方服务连接或响应超时，请稍后重试。",
@@ -311,7 +311,7 @@ const FgoCaptchaIsolation = (() => {
       $("account-server").textContent = value.server_name + (value.source === "file" ? " · 自动识别" : "");
       $("account-level").textContent = p.level == null ? "等级未提供" : `Lv. ${p.level}`;
       $("captured-at").textContent = date(p.captured_at, p.region);
-      $("table-count").textContent = `${Object.keys(p.tables).length} 张数据表`;
+      $("table-count").textContent = `${p.original_tables ?? Object.keys(p.tables).length} 张数据表`;
       $("file-size").textContent = size(p.bytes);
     }
     $("error-box").hidden = !value.error;
@@ -361,7 +361,7 @@ const FgoCaptchaIsolation = (() => {
         render(await api("/api/import", {method:"POST", headers:{"Content-Type":"application/octet-stream", "X-FGO-Consent":"yes", "X-FGO-Server":server()}, body:selectedFile}));
         selectedFile = null; $("capture-file").value = "";
         $("file-name").textContent = "文件已提交，可在完成后重新选择";
-        $("file-detail").textContent = "原始文件仅作临时解析";
+        $("file-detail").textContent = "已在本机读取，下载时保留原始 JSON";
       }
     } catch (error) { showError(error.code); }
     finally { pending = false; controls(); }

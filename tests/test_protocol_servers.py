@@ -34,6 +34,7 @@ def test_every_game_login_stage_uses_the_selected_role_server(server, expected_h
                 "serverTime": 1700000000,
                 "replaced": {
                     "userGame": [{"userId": "123", "friendCode": "100000000123", "lv": 3}],
+                    "eventRaid": [{"defeatedAt": 1234567890}],
                     "userSvt": [],
                     "userSvtCollection": [],
                 },
@@ -47,8 +48,11 @@ def test_every_game_login_stage_uses_the_selected_role_server(server, expected_h
 
     monkeypatch.setattr(client, "_request", response)
     auth = {"uid": "123", "access_key": "synthetic"}
-    raw, _ = client.statistics(auth, lambda _: None, lambda: False)
+    raw, _, original = client.statistics(auth, lambda _: None, lambda: False)
     assert len(requests) == 3 and json.loads(raw)["response"][0]["nid"] == "login"
+    assert json.loads(original)["response"][0]["nid"] == "login"
+    assert json.loads(original)["cache"]["replaced"]["eventRaid"] == [{"defeatedAt": 1234567890}]
+    assert b"eventRaid" not in raw
     assert not auth
 
 

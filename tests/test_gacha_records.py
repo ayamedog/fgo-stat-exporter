@@ -170,7 +170,9 @@ def import_data(app, client, capture):
     current.clear()
     current.cancel = threading.Event()
     current.server = "ios"
-    current._complete_import(body, preview, current.generation, current.cancel)
+    current._complete_import(
+        body, preview, json.dumps(capture).encode(), current.generation, current.cancel
+    )
     return current
 
 

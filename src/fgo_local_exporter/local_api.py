@@ -338,11 +338,11 @@ def create_app(
     def export():
         with g.visitor.lock:
             g.visitor.state()
-            if not g.visitor.export:
+            if not g.visitor.original:
                 raise ExportError("STATISTICS_NOT_READY")
-            response = Response(g.visitor.export, content_type="application/json")
-            filename = "fgo-jp-statistics.json" if g.visitor.preview.get("region") == "JP" else (
-                f"fgo-cn-{g.visitor.server}-statistics.json"
+            response = Response(g.visitor.original, content_type="application/json")
+            filename = "fgo-jp-original.json" if g.visitor.preview.get("region") == "JP" else (
+                f"fgo-cn-{g.visitor.server}-original.json"
             )
             response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
             return response

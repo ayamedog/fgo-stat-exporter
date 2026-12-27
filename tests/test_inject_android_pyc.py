@@ -68,6 +68,27 @@ def test_inject_pyc_merges_modules_and_updates_build_json(tmp_path):
     assert build["assets"]["stdlib.imy"] == "0" * 40
 
 
+def test_incremental_merge_must_not_pair_old_injection_with_new_metadata(tmp_path):
+    chaquopy, app_imy, build_json = _setup_chaquopy(tmp_path)
+    prepared = tmp_path / "prepared"
+    for module in REQUIRED_MODULES:
+        path = prepared / "python" / module
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_make_pyc(module))
+    original = app_imy.read_bytes()
+    metadata = build_json.read_bytes()
+    inject_pyc(chaquopy, prepared)
+    previous = app_imy.read_bytes()
+    # 二次构建若只更新元数据，旧的已注入归档必须被拒绝。
+    build_json.write_bytes(metadata)
+    with pytest.raises(ValueError, match="BUILD_JSON_APP_IMY_SHA1_MISMATCH"):
+        inject_pyc(chaquopy, prepared)
+    assert app_imy.read_bytes() == previous and build_json.read_bytes() == metadata
+    app_imy.write_bytes(original)
+    inject_pyc(chaquopy, prepared)
+    assert app_imy.read_bytes() == previous
+
+
 def test_inject_pyc_rejects_missing_required_modules(tmp_path):
     chaquopy, _, _ = _setup_chaquopy(tmp_path)
     prepared = tmp_path / "prepared"

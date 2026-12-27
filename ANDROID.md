@@ -51,7 +51,9 @@ $pythonExecutable = (Resolve-Path .venv\Scripts\python.exe).Path
 
 调试 APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`。发布时使用正式签名包。
 
-正式签名使用仓库外的密钥库，通过 `FGO_ANDROID_KEYSTORE`、`FGO_ANDROID_STORE_PASSWORD`、`FGO_ANDROID_KEY_ALIAS`、`FGO_ANDROID_KEY_PASSWORD` 环境变量输入，再运行 `assembleRelease`。密钥、口令和配置文件不得写入命令示例或提交；更换签名无法直接覆盖旧安装。
+正式签名使用仓库外的密钥库，通过 `FGO_ANDROID_KEYSTORE`、`FGO_ANDROID_STORE_PASSWORD`、`FGO_ANDROID_KEY_ALIAS`、`FGO_ANDROID_KEY_PASSWORD` 环境变量输入，在同一次构建中运行 `:app:clean :app:assembleRelease`。密钥、口令和配置文件不得写入命令示例或提交；更换签名无法直接覆盖旧安装。
+
+正式构建还需要 JDK 17 和 Android SDK Command-line Tools 19.0。使用已链接 libpython3.13.so 的双 ABI 原生依赖。构建脚本 `android/release-runtime.gradle` 在应用字节码注入后调用 `tools/android_release_runtime.py`，核验七份依赖的全部成员，清除测试与调试内容并更新资源摘要。打包前将 DEX 的全部类与剥离调试信息前的版本对照。升级依赖时必须逐项复核变化。
 
 发布前测试安装、文件导入、扫码取数、出图、文件保存和资源更新。使用 `tools/review_android.py --apk 安装包路径 --prepared 暂存目录 --output 审核记录路径` 检查全部路径、嵌套归档、编译模块、资源载荷和原生库页对齐；该脚本拒绝依赖测试目录、开发源码和调试符号。`zipalign -c -P 16 4` 和 `apksigner verify` 分别检查压缩对齐与签名。检查记录、构建暂存目录和日志不随安装包分发。
 
@@ -59,6 +61,6 @@ $pythonExecutable = (Resolve-Path .venv\Scripts\python.exe).Path
 
 安装后查看资源状态；启动时会检查一次更新，也可点击“检查资源更新”重新检查。旧版可在新版下载时继续使用。新版本通过校验后自动启用，首次生成统计图时按需下载图片。
 
-国服扫码时选择角色所在的 iOS 或安卓区服，核对授权应用为“命运-冠位指定”。导入文件支持国服、日服，自动识别区服。统计就绪后可保存 JSON、生成统计图，点击“保存完整长图”直接存入系统相册；超长图可选择分段保存。每张图片使用不同文件名，不覆盖已有照片。统计与授权会话只在内存中短时处理，退出或到期清除；用户主动保存的文件和公开资源缓存保留在设备上。
+国服扫码时选择角色所在的 iOS 或安卓区服，核对授权应用为“命运-冠位指定”。导入文件支持国服、日服，自动识别区服。统计就绪后可保存原始 JSON、生成统计图。原始 JSON 可能含登录凭据，请勿转发。导入旧文件无法补回此前已去掉的内容。点击“保存完整长图”直接存入系统相册；超长图可选择分段保存。每张图片使用不同文件名，不覆盖已有照片。统计与授权会话只在内存中短时处理，退出或到期清除；用户主动保存的文件和公开资源缓存保留在设备上。
 
 资源更新跟随 Chaldea、Atlas Academy 等公开源的发布时间。数据格式、登录协议或页面代码变化需要发布新版应用，资源检查不会下载执行代码。

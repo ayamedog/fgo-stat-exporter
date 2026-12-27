@@ -21,7 +21,7 @@ from fgo_local_exporter.desktop_resources import ResourceManager
 from fgo_local_exporter.errors import ExportError
 from fgo_local_exporter.local_api import create_app
 from fgo_local_exporter.settings import LocalConfig
-from fgo_local_exporter.statistics import decode_response, export_statistics
+from fgo_local_exporter.statistics import decode_document, prepare_capture
 
 __all__ = ["MobileRuntime", "bounded_import", "sync_system_proxy"]
 _STATIC = Path(__file__).with_name("mobile_static")
@@ -72,7 +72,7 @@ def bounded_import(raw):
     """安卓不启动解释器子进程，沿用解码器的体积、深度和条目上限。"""
     if not raw or len(raw) > 16 * 1024 * 1024:
         raise ExportError("INPUT_TOO_LARGE")
-    return export_statistics(decode_response(raw), allow_jp=True)
+    return prepare_capture(*decode_document(raw), allow_jp=True)
 
 
 class _SilentHandler(WSGIRequestHandler):
@@ -187,9 +187,9 @@ class MobileRuntime:
     def export_json(self):
         session = self._ready()
         with session.lock:
-            if not session.export:
+            if not session.original:
                 raise ExportError("STATISTICS_NOT_READY")
-            return session.export
+            return session.original
 
     def remaining_seconds(self):
         session = self._ready()

@@ -1,6 +1,5 @@
 """有界的访客会话；原文件经匿名管道处理，统计与报告仅留在内存。"""
 
-import hashlib
 import hmac
 import json
 import os
@@ -53,8 +52,9 @@ class _Budget:
 class _PasswordRateLimiter:
     """进程内滑动窗口，不保存账号明文。仅供单 worker 部署。"""
 
-    def __init__(self, *, window=60, total_limit=60, account_limit=3, max_accounts=1024,
-                 clock=time.monotonic):
+    def __init__(
+        self, *, window=60, total_limit=60, account_limit=3, max_accounts=1024, clock=time.monotonic
+    ):
         self.window, self.total_limit = window, total_limit
         self.account_limit, self.max_accounts = account_limit, max_accounts
         self.clock = clock
@@ -97,8 +97,11 @@ _PASSWORD_LIMITER = _PasswordRateLimiter()
 
 
 def _verification_string(value):
-    return (isinstance(value, str) and 1 <= len(value) <= 1024
-            and all(33 <= ord(char) <= 126 for char in value))
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= 1024
+        and all(33 <= ord(char) <= 126 for char in value)
+    )
 
 
 class LocalSession(LoginSession):
@@ -141,9 +144,14 @@ class LocalSession(LoginSession):
             self.failure_phase = ""
             self.store.budget.set(self.identifier, 0)
 
+    def _accept_data(self, body, preview, original):
+        self.store.budget.set(self.identifier, len(body) + len(original))
+        super()._accept_data(body, preview, original)
+
     def memory_size(self):
         return (
             len(self.export)
+            + len(self.original)
             + self.details_bytes
             + (self.document.byte_size if self.document else 0)
         )
@@ -216,8 +224,9 @@ class LocalSession(LoginSession):
                     "can_import": self.phase not in _BUSY,
                     "can_switch_server": self.source == "qr" and self.phase in _QR_SWITCHABLE,
                     "password_available": self.profile is not None,
-                    "captcha_frame_url": ("/captcha-frame.html"
-                                          if self.phase == "password_verification" else None),
+                    "captcha_frame_url": (
+                        "/captcha-frame.html" if self.phase == "password_verification" else None
+                    ),
                     "qr_available": self.profile is not None,
                     "qr_error": "" if self.profile is not None else self.store.profile_error,
                     "report_available": self.store.builder is not None,
@@ -231,7 +240,7 @@ class LocalSession(LoginSession):
                 }
             )
             if self.source == "file" and self.phase == "filtering_statistics":
-                value["message"] = "正在校验文件并提取统计白名单…"
+                value["message"] = "正在校验文件，准备原始 JSON 和统计预览…"
             elif self.phase == "complete":
                 value["message"] = "统计已就绪，请核对角色档案，再下载文件或查看统计报告。"
             return value
@@ -282,14 +291,17 @@ class LocalSession(LoginSession):
             raise ExportError("REQUEST_INVALID")
         if self.profile is None:
             raise ExportError(self.store.profile_error or "LOCAL_PROFILE_REQUIRED")
+
         def valid_input(value):
             return (
                 isinstance(value, str)
                 and 1 <= len(value) <= 256
-                and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
-                            for c in value)
+                and not any(
+                    ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value
+                )
                 and len(value.encode("utf-8")) <= 256
             )
+
         if not all(valid_input(v) for v in (account, password)):
             raise ExportError("REQUEST_INVALID")
         with self.lock:
@@ -313,8 +325,11 @@ class LocalSession(LoginSession):
                 self.cancel = threading.Event()
                 self.source, self.server, self.phase = "password", server, "password_authenticating"
                 self.password_next_attempt = time.monotonic() + 10
-                thread = threading.Thread(target=self._run_password,
-                    args=(self.generation, self.cancel, server, account, password), daemon=True)
+                thread = threading.Thread(
+                    target=self._run_password,
+                    args=(self.generation, self.cancel, server, account, password),
+                    daemon=True,
+                )
                 thread.start()
             except BaseException:
                 self.clear()
@@ -324,13 +339,16 @@ class LocalSession(LoginSession):
     def _run_password(self, generation, cancel, server, account, password):
         user = {}
         holding_slot = True
+
         def cancelled():
             return cancel.is_set() or generation != self.generation
+
         def progress(phase):
             with self.lock:
                 if cancelled():
                     raise ExportError("CANCELLED")
                 self.phase = phase
+
         def request_verification(parameters):
             nonlocal holding_slot
             if not isinstance(parameters, dict) or set(parameters) != {"gt", "challenge"}:
@@ -339,9 +357,14 @@ class LocalSession(LoginSession):
                 raise ExportError("SDK_RESPONSE_INVALID")
             if not self.store.password_verification_slots.acquire(blocking=False):
                 raise ExportError("LOCAL_BUSY")
-            entry = {"id": secrets.token_urlsafe(24), "parameters": dict(parameters),
-                     "event": threading.Event(), "result": None, "read": False,
-                     "expires": time.monotonic() + _PASSWORD_CHALLENGE_TTL}
+            entry = {
+                "id": secrets.token_urlsafe(24),
+                "parameters": dict(parameters),
+                "event": threading.Event(),
+                "result": None,
+                "read": False,
+                "expires": time.monotonic() + _PASSWORD_CHALLENGE_TTL,
+            }
             try:
                 with self.lock:
                     if cancelled() or self.password_challenge is not None:
@@ -354,8 +377,11 @@ class LocalSession(LoginSession):
                 with self.lock:
                     if cancelled():
                         raise ExportError("CANCELLED")
-                    if (self.password_challenge is not entry or time.monotonic() >= entry["expires"]
-                            or entry["result"] is None):
+                    if (
+                        self.password_challenge is not entry
+                        or time.monotonic() >= entry["expires"]
+                        or entry["result"] is None
+                    ):
                         raise ExportError("PASSWORD_VERIFICATION_REQUIRED")
                     result = entry.pop("result")
                     self.password_challenge = None
@@ -370,6 +396,7 @@ class LocalSession(LoginSession):
                         self.password_challenge = None
                     entry.clear()
                 self.store.password_verification_slots.release()
+
         try:
             if cancelled():
                 return
@@ -382,35 +409,46 @@ class LocalSession(LoginSession):
                 return
             if not isinstance(user, dict):
                 raise ExportError("SDK_RESPONSE_INVALID")
-            body, preview = client.statistics(user, progress, cancelled)
+            body, preview, original = client.statistics(user, progress, cancelled)
             with self.lock:
                 if cancelled():
                     return
-                self.store.budget.set(self.identifier, len(body))
-                self.export, self.preview = body, preview
-                self.preview["sha256"] = hashlib.sha256(body).hexdigest()
+                self._accept_data(body, preview, original)
                 self.phase, self.expires = "complete", time.monotonic() + _DATA_TTL
         except Exception as error:
             safe = {
-                "PASSWORD_LOGIN_UNAVAILABLE", "PASSWORD_VERIFICATION_REQUIRED",
-                "PASSWORD_LOGIN_FAILED", "PASSWORD_CIPHER_FAILED", "PASSWORD_INPUT_INVALID",
-                "SDK_RESPONSE_INVALID", "SDK_CREDENTIAL_FIELDS_MISSING",
-                "REMOTE_REQUEST_FAILED", "REMOTE_TLS_VERIFY_FAILED", "REMOTE_TIMEOUT",
-                "REMOTE_REDIRECT_REJECTED", "REMOTE_DESTINATION_REJECTED", "RESPONSE_LIMIT",
-                "GAME_RESPONSE_INVALID", "LOCAL_BUSY",
+                "PASSWORD_LOGIN_UNAVAILABLE",
+                "PASSWORD_VERIFICATION_REQUIRED",
+                "PASSWORD_LOGIN_FAILED",
+                "PASSWORD_CIPHER_FAILED",
+                "PASSWORD_INPUT_INVALID",
+                "SDK_RESPONSE_INVALID",
+                "SDK_CREDENTIAL_FIELDS_MISSING",
+                "REMOTE_REQUEST_FAILED",
+                "REMOTE_TLS_VERIFY_FAILED",
+                "REMOTE_TIMEOUT",
+                "REMOTE_REDIRECT_REJECTED",
+                "REMOTE_DESTINATION_REJECTED",
+                "RESPONSE_LIMIT",
+                "GAME_RESPONSE_INVALID",
+                "LOCAL_BUSY",
             }
             with self.lock:
                 if not cancelled():
                     code = error.code if isinstance(error, ExportError) else "LOCAL_PROCESS_FAILED"
-                    game_code = (isinstance(code, str) and code.startswith("GAME_REJECTED_")
-                                 and code[14:].isdigit() and len(code[14:]) <= 5)
+                    game_code = (
+                        isinstance(code, str)
+                        and code.startswith("GAME_REJECTED_")
+                        and code[14:].isdigit()
+                        and len(code[14:]) <= 5
+                    )
                     remote_http = isinstance(code, str) and bool(
                         re.fullmatch(r"REMOTE_HTTP_[1-5][0-9]{2}", code)
                     )
                     if code not in safe and not game_code and not remote_http:
                         code = "LOCAL_PROCESS_FAILED"
                     self.failure_phase, self.phase, self.error = self.phase, "error", code
-                    self.export, self.preview = b"", None
+                    self.export, self.preview, self.original = b"", None, b""
         finally:
             account = password = None
             if isinstance(user, dict):
@@ -421,26 +459,40 @@ class LocalSession(LoginSession):
     def password_verification_challenge(self, generation):
         with self.lock:
             entry = self.password_challenge
-            if (type(generation) is not int or generation != self.generation or entry is None
-                    or self.phase != "password_verification" or entry["read"]
-                    or time.monotonic() >= entry["expires"]):
+            if (
+                type(generation) is not int
+                or generation != self.generation
+                or entry is None
+                or self.phase != "password_verification"
+                or entry["read"]
+                or time.monotonic() >= entry["expires"]
+            ):
                 raise ExportError("OPERATION_NOT_READY")
             entry["read"] = True
             return {"challenge_id": entry["id"], **entry.pop("parameters")}
 
     def password_verification_submit(self, generation, challenge_id, result):
-        if (not isinstance(challenge_id, str) or not 1 <= len(challenge_id) <= 64
-                or not challenge_id.isascii()
-                or not isinstance(result, dict)
-                or set(result) != {"challenge", "validate", "seccode"}
-                or not all(_verification_string(value) for value in result.values())):
+        if (
+            not isinstance(challenge_id, str)
+            or not 1 <= len(challenge_id) <= 64
+            or not challenge_id.isascii()
+            or not isinstance(result, dict)
+            or set(result) != {"challenge", "validate", "seccode"}
+            or not all(_verification_string(value) for value in result.values())
+        ):
             raise ExportError("REQUEST_INVALID")
         with self.lock:
             entry = self.password_challenge
-            if (type(generation) is not int or generation != self.generation or entry is None
-                    or self.phase != "password_verification" or not entry["read"]
-                    or entry["result"] is not None or time.monotonic() >= entry["expires"]
-                    or not secrets.compare_digest(entry["id"], challenge_id)):
+            if (
+                type(generation) is not int
+                or generation != self.generation
+                or entry is None
+                or self.phase != "password_verification"
+                or not entry["read"]
+                or entry["result"] is not None
+                or time.monotonic() >= entry["expires"]
+                or not secrets.compare_digest(entry["id"], challenge_id)
+            ):
                 raise ExportError("OPERATION_NOT_READY")
             entry["result"] = dict(result)
             self.phase = "password_authenticating"
@@ -486,9 +538,9 @@ class LocalSession(LoginSession):
         process = None
         try:
             if self.store.importer is not None:
-                body, preview = self.store.importer(raw)
+                body, preview, original = self.store.importer(raw)
                 raw = None
-                self._complete_import(body, preview, generation, cancel)
+                self._complete_import(body, preview, original, generation, cancel)
                 return
             env = os.environ.copy()
             env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
@@ -510,23 +562,28 @@ class LocalSession(LoginSession):
                 raise ExportError("IMPORT_TIMEOUT") from None
             finally:
                 raw = None
-            if process.returncode or len(output) > 32 * 1024 * 1024 + 32773:
+            if process.returncode or len(output) > 64 * 1024 * 1024 + 32777:
                 raise ExportError("IMPORT_INVALID")
             if output.startswith(b"E"):
                 code = output[1:].decode("ascii")
                 if not code.replace("_", "").isalnum() or len(code) > 80:
                     code = "IMPORT_INVALID"
                 raise ExportError(code)
-            if not output.startswith(b"O") or len(output) < 5:
+            if not output.startswith(b"J") or len(output) < 9:
                 raise ExportError("IMPORT_INVALID")
             length = int.from_bytes(output[1:5], "big")
-            if not 0 < length <= 32768:
+            size = int.from_bytes(output[5:9], "big")
+            offset = 9 + length + size
+            if (
+                not 0 < length <= 32768
+                or not 0 < size <= 32 * 1024 * 1024
+                or not 0 < len(output) - offset <= 32 * 1024 * 1024
+            ):
                 raise ExportError("IMPORT_INVALID")
-            preview = json.loads(output[5 : 5 + length])
-            body = output[5 + length :]
-            if not body:
-                raise ExportError("IMPORT_INVALID")
-            self._complete_import(body, preview, generation, cancel)
+            preview = json.loads(output[9 : 9 + length])
+            body, original = output[9 + length : offset], output[offset:]
+            output = None
+            self._complete_import(body, preview, original, generation, cancel)
         except Exception as error:
             with self.lock:
                 if not cancel.is_set() and generation == self.generation:
@@ -538,13 +595,11 @@ class LocalSession(LoginSession):
                 process.wait()
             self.store.import_slots.release()
 
-    def _complete_import(self, body, preview, generation, cancel):
+    def _complete_import(self, body, preview, original, generation, cancel):
         with self.lock:
             if cancel.is_set() or generation != self.generation:
                 return
-            self.store.budget.set(self.identifier, len(body))
-            self.export, self.preview = (body, preview)
-            self.preview["sha256"] = hashlib.sha256(body).hexdigest()
+            self._accept_data(body, preview, original)
             self.phase, self.error = ("complete", "")
             self.expires = time.monotonic() + _DATA_TTL
 
@@ -597,7 +652,8 @@ class LocalSession(LoginSession):
                 if cancel.is_set() or generation != self.generation:
                     return
                 self.store.budget.set(
-                    self.identifier, len(self.export) + self.details_bytes + document.byte_size
+                    self.identifier,
+                    len(self.export) + len(self.original) + self.details_bytes + document.byte_size,
                 )
                 self.document = document
                 self.report_version = secrets.token_hex(12)

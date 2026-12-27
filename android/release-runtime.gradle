@@ -1,0 +1,50 @@
+// 只在正式构建处理运行依赖与 DEX。转换工具位于 APK 输入目录之外。
+def releaseTools = rootProject.file('../tools')
+def dexTools = new File(releaseTools, 'android_preaudit_candidate')
+def stripSource = new File(dexTools, 'StripDexDebug.java')
+def compareSource = new File(dexTools, 'CompareDexDefaults.java')
+def cleanRuntime = new File(releaseTools, 'android_release_runtime.py')
+def stripPyc = new File(dexTools, 'pyc_strip_candidate.py')
+
+def stripDex = { File directory ->
+    def sdkLib = new File(android.sdkDirectory, 'cmdline-tools/19.0/lib/external/com')
+    def jars = fileTree(sdkLib).matching {
+        include 'android/tools/smali/*/3.0.3/*.jar', 'google/guava/guava/32.0.1-jre/*.jar'
+        include 'google/guava/failureaccess/*/*.jar'
+    }.files.sort()
+    if (jars.size() < 4) throw new GradleException('ANDROID_CMDLINE_TOOLS_19_REQUIRED')
+    def classpath = jars.join(File.pathSeparator)
+    def javaBin = new File(System.getProperty('java.home'), 'bin/java')
+    def scratch = layout.buildDirectory.dir('release-dex-check').get().asFile
+    scratch.mkdirs()
+    fileTree(directory).matching { include '**/*.dex' }.files.sort().each { dex ->
+        def dir = java.nio.file.Files.createTempDirectory(scratch.toPath(), 'dex-').toFile()
+        def before = new File(dir, 'original.dex'), after = new File(dir, 'release.dex')
+        java.nio.file.Files.copy(dex.toPath(), before.toPath())
+        project.exec { commandLine javaBin, '-cp', classpath, stripSource, dir, before, after }
+        project.exec { commandLine javaBin, '-cp', classpath, compareSource, dir, before, after,
+            new File(dir, 'before'), new File(dir, 'after') }
+        java.nio.file.Files.move(after.toPath(), dex.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+afterEvaluate {
+    tasks.named('mergeReleaseAssets').configure {
+        inputs.files(cleanRuntime, stripPyc)
+        doLast {
+            def assets = layout.buildDirectory.dir('intermediates/assets/release/mergeReleaseAssets/chaquopy').get().asFile
+            project.exec {
+                commandLine providers.gradleProperty('buildPython').get(), cleanRuntime, assets
+            }
+        }
+    }
+    tasks.named('mergeDexRelease').configure {
+        inputs.files(stripSource, compareSource)
+        doLast { stripDex(layout.buildDirectory.dir('intermediates/dex/release/mergeDexRelease').get().asFile) }
+    }
+    tasks.named('mergeReleaseGlobalSynthetics').configure {
+        inputs.files(stripSource, compareSource)
+        doLast { stripDex(layout.buildDirectory.dir('intermediates/global_synthetics_dex/release/mergeReleaseGlobalSynthetics').get().asFile) }
+    }
+}

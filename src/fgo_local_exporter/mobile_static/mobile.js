@@ -58,7 +58,7 @@
     event.preventDefault();
     try {
       const result = await command("save_json");
-      notice(result.saved ? "统计 JSON 已保存到所选位置。" : "已取消保存。");
+      notice(result.saved ? "原始 JSON 已保存到所选位置。" : "已取消保存。");
     } catch (error) { notice(error.message); }
   });
   window.fgoDesktopSave = async (dataUrl, name, version) => {

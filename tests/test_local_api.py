@@ -105,7 +105,7 @@ def import_capture(client, headers, capture):
     return wait_state(client, lambda s: s["phase"] in {"complete", "error"})
 
 
-def test_mobile_import_uses_same_whitelist_and_loopback_guard(capture):
+def test_mobile_import_preserves_original_and_loopback_guard(capture):
     from fgo_local_exporter.mobile import bounded_import
 
     mobile = create_app(importer=bounded_import, mobile=True, cleanup=False)
@@ -115,7 +115,8 @@ def test_mobile_import_uses_same_whitelist_and_loopback_guard(capture):
         state = import_capture(client, headers, capture)
         assert state["phase"] == "complete"
         raw = get(client, "/api/export").data
-        assert b"test-secret" not in raw
+        assert raw == json.dumps(capture).encode()
+        assert "test-secret" not in json.dumps(state)
         assert json.loads(raw)["cache"]["replaced"]["userGame"][0]["name"] == "人工测试"
         assert client.get("/api/state", base_url="http://192.0.2.1").status_code == 403
     finally:
@@ -164,15 +165,19 @@ def test_http_guards_cookie_and_cross_site_rejection(app):
     assert post(client, "/api/clear", headers, {}).status_code == 200
 
 
-def test_import_filters_secrets_and_isolates_visitors(app, capture):
+def test_export_original_and_isolate_report_and_visitors(app, capture):
     client, headers = visitor(app)
     other, _ = visitor(app)
     state = import_capture(client, headers, capture)
     assert state["phase"] == "complete" and not state["qr_available"]
     exported = get(client, "/api/export")
     expected, _ = export_statistics(capture)
-    assert exported.data == expected
-    assert b"test-secret" not in exported.data
+    assert exported.data == json.dumps(capture).encode()
+    assert "original.json" in exported.headers["Content-Disposition"]
+    current = next(iter(app.extensions["local_store"].sessions.values()))
+    assert current.export == expected and b"test-secret" not in current.export
+    assert "test-secret" not in json.dumps(state)
+    assert current.memory_size() == len(expected) + len(exported.data)
     assert "attachment" in exported.headers["Content-Disposition"]
     assert get(other, "/api/export").status_code == 409
     assert "userItem" in state["preview"]["missing_tables"]
@@ -284,7 +289,7 @@ def test_qr_uses_selected_game_server_and_drops_auth(monkeypatch, capture):
 
         def statistics(self, user, progress, cancelled):
             progress("fetching_statistics")
-            return expected, preview.copy()
+            return expected, preview.copy(), json.dumps(capture).encode()
 
     monkeypatch.setattr("fgo_local_exporter.login_session.GameClient", Client)
     profile = GameProfile("2.129.0", {}, "synthetic", "synthetic", "synthetic")
@@ -302,6 +307,7 @@ def test_qr_uses_selected_game_server_and_drops_auth(monkeypatch, capture):
             client.get_cookie("fgo-visitor", domain="127.0.0.1").value
         )
         assert not session.auth
-        assert get(client, "/api/export").data == expected
+        assert get(client, "/api/export").data == json.dumps(capture).encode()
+        assert session.export == expected
     finally:
         app.extensions["local_store"].close()
