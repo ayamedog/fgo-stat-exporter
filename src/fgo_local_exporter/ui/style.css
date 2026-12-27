@@ -24,3 +24,29 @@ body{font-size:15px}.topbar{margin-bottom:18px}.brand{font-size:21px}.brand smal
 
 .password-fields{display:grid;gap:8px;margin:20px 0;color:#416f89}.password-fields label{font-size:14px;font-weight:600}.password-fields input{width:100%;min-height:44px;border:1px solid #bdd8e6;border-radius:4px;padding:9px 12px;background:#fff;color:#315d77;font:inherit}.password-fields input:focus-visible{outline:2px solid #679fc0;outline-offset:2px}
 .password-verification{position:fixed;z-index:1000;left:50%;top:50%;transform:translate(-50%,-50%);width:min(680px,calc(100vw - 24px));max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;margin:0;padding:12px;border:1px solid #bdd8e6;border-radius:6px;background:#f4fafc;color:#416f89;box-shadow:0 12px 32px #173b5559}.password-verification::backdrop{background:#173b55a6}.password-verification p{line-height:1.6}.password-verification iframe{display:block;width:100%;height:min(560px,calc(100vh - 180px));height:min(560px,calc(100dvh - 180px));min-height:180px;border:0}.password-verification button{position:sticky;bottom:0;margin-top:8px}
+
+/* 账号预览的宽度由左右分栏决定，窄卡片按四列排布。 */
+.raid-summary{container-type:inline-size;border-top:1px solid #e3eff4;padding-top:16px;color:var(--ink)}
+.raid-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:11px}
+.raid-heading h3{margin:0;font-size:16px;line-height:1.4;border-left:4px solid var(--cyan);padding-left:8px}
+.raid-heading span{font-size:13px;color:var(--muted)}
+.raid-heading b{font-size:19px;font-weight:750;font-variant-numeric:tabular-nums;color:#227baa}
+.raid-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));list-style:none;padding:13px 0 11px;margin:0;background:linear-gradient(110deg,#eff9fc,#f7fbfd);border:1px solid #d9ecf4;border-radius:6px}
+.raid-grid li{min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px;line-height:1.25}
+.raid-grid li+li{border-left:1px solid #d8ebf3}
+.raid-grid img,.raid-label{display:block;width:clamp(36px,6.8cqw,48px);height:clamp(36px,6.8cqw,48px);object-fit:contain}
+.raid-grid b{font-size:clamp(14px,2.8cqw,18px);font-weight:700;font-variant-numeric:tabular-nums;color:#205c7f}
+.raid-grid .raid-zero b{color:#728e9d;font-weight:500}
+.raid-grid .raid-label{display:flex;align-items:center;justify-content:center;text-align:center;width:98%;font-size:11px}
+#raid-note{font-size:12px;color:var(--muted);margin:8px 0 0;line-height:1.5}
+@container (max-width:510px){
+  .raid-grid{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:15px}
+  .raid-grid li:nth-child(5){border-left:0}
+  .raid-grid b{font-size:16px}
+}
+@supports not (container-type:inline-size){
+  .raid-grid{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:15px}
+  .raid-grid li:nth-child(5){border-left:0}
+  .raid-grid img{width:38px;height:38px}
+  .raid-grid b{font-size:16px}
+}

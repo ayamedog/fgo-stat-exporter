@@ -383,12 +383,43 @@ def supports(r: dict[str, Any], asset_dir: Path, demo: bool) -> str:
     )
 
 
+def finale_raid(r: dict[str, Any], icons: set[str]) -> str:
+    """旧版报告不补数据。新快照按 raidAlive 顺序展示全部八棵空想树。"""
+    if not r.get("finale_raid"):
+        return ""
+    raid = value(r, "finale_raid")
+    if raid is None:
+        return '<div class="raid-missing">终章 · 支柱七树战　未提供关卡记录</div>'
+    items = ""
+    for pillar in raid["pillars"]:
+        icon = f'report-native:raid-{pillar["class_id"]}.png'
+        label = e(pillar["name"])
+        face = (
+            f'<img src="{icon}" alt="{label}">'
+            if icon in icons
+            else f'<span class="raid-label">{label}</span>'
+        )
+        amount = num(pillar["count"])
+        empty = " raid-zero" if pillar["count"] == 0 else ""
+        items += f'<div class="raid-item{empty}" title="{label}">{face}<div><b class="number">{amount}</b> 次</div></div>'
+    total = num(raid["total"])
+    note = "仅统计追忆战通关次数，不含决断战" if raid["total"] is not None else "部分关卡缺少通关次数，以 — 标记"
+    return (
+        '<section class="section finale-raid"><div class="section-head"><div class="index">08</div>'
+        '<h2>终章 · 支柱七树战</h2><span class="en">RAID BATTLES</span></div>'
+        f'<div class="raid-box"><div class="raid-overview"><span>{note}</span>'
+        f'<span>合计 <b class="number">{total}</b> 次</span></div>'
+        f'<div class="raid-list">{items}</div></div></section>'
+    )
+
+
 def build(
     r: dict[str, Any],
     *,
     demo: bool = False,
     asset_dir: Path | None = None,
     support_html: str | None = None,
+    raid_icons: set[str] | None = None,
 ) -> str:
     """返回 HTML 字符串，不写盘。asset_dir 仅接受调用方核验的本地公开素材目录。"""
     asset_dir = Path(asset_dir or ROOT / "assets").resolve()
@@ -411,6 +442,7 @@ def build(
         "BOND": bond(r),
         "RANKINGS": rankings(r, asset_dir, demo),
         "QUESTS": base.quests(r),
+        "FINALE_RAID": finale_raid(r, raid_icons or set()),
         "RESOURCES": resources(r),
         "SUPPORTS": support_block,
     }

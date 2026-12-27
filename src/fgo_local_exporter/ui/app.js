@@ -265,6 +265,53 @@ const FgoCaptchaIsolation = (() => {
       showError(code);
     }
   }
+  // 扫码、密码和导入共用同一个本机统计结果。轮询时不重复加载职阶图标。
+  let renderedRaid = "";
+  function updateFinaleRaid(value) {
+    const box = document.getElementById("raid-summary");
+    if (!box) return;
+    const raid = value.phase === "complete" && value.download_ready && value.preview?.finale_raid;
+    const grid = document.getElementById("raid-grid");
+    const total = document.getElementById("raid-total");
+    const note = document.getElementById("raid-note");
+    if (!grid || !total || !note) return;
+    const ok = Array.isArray(raid?.pillars) && raid.pillars.length === 8;
+    const key = ok ? JSON.stringify(raid) : "";
+    if (key === renderedRaid) return;
+    renderedRaid = key;
+    grid.replaceChildren();
+    box.hidden = !ok;
+    const display = count => Number.isSafeInteger(count) && count >= 0 ? count.toLocaleString("zh-CN") : "—";
+    total.textContent = ok ? display(raid.total) : "";
+    note.textContent = "";
+    if (!ok) return;
+    for (const pillar of raid.pillars) {
+      const item = document.createElement("li");
+      item.title = pillar.name;
+      if (pillar.count === 0) item.className = "raid-zero";
+      const fallback = () => {
+        const text = document.createElement("span");
+        text.className = "raid-label";
+        text.textContent = pillar.name;
+        return text;
+      };
+      if (Number.isInteger(pillar.class_id)) {
+        const icon = document.createElement("img");
+        icon.alt = pillar.name;
+        icon.addEventListener("error", () => icon.replaceWith(fallback()), {once: true});
+        icon.src = "/api/raid-icon/" + pillar.class_id + ".png";
+        item.append(icon);
+      } else {
+        item.append(fallback());
+      }
+      const count = document.createElement("b");
+      count.textContent = display(pillar.count);
+      item.append(count);
+      grid.append(item);
+    }
+    note.textContent = raid.total == null ? "部分关卡缺少通关次数，以 — 标记" : "仅统计追忆战通关次数，不含决断战";
+  }
+
   function render(value) {
     if (cancelInFlight && value.phase !== "cleared") return;
     if (current && value.generation < current.generation) return;
@@ -304,6 +351,7 @@ const FgoCaptchaIsolation = (() => {
     const complete = value.phase === "complete" && value.download_ready && value.preview;
     $("empty-result").hidden = !!complete;
     $("snapshot").hidden = !complete;
+    updateFinaleRaid(value);
     $("export-actions").hidden = !complete;
     if (complete) {
       const p = value.preview;

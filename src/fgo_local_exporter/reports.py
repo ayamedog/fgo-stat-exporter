@@ -203,7 +203,20 @@ class ReportBuilder:
                 )
             checkpoint("layout")
             data = report.model_dump(mode="json")
-            source = build(data, asset_dir=self.config.asset_dir, support_html=support_html)
+            raid_icons = set()
+            if report.finale_raid and report.finale_raid.value:
+                from fgo_stat_core.infrastructure.native_support_render import raid_icon
+
+                for pillar in report.finale_raid.value.pillars:
+                    icon = raid_icon(self.config.native_ui_dir, pillar.class_id)
+                    if icon:
+                        name = f"report-native:raid-{pillar.class_id}.png"
+                        native_assets[name] = icon
+                        raid_icons.add(name)
+            source = build(
+                data, asset_dir=self.config.asset_dir, support_html=support_html,
+                raid_icons=raid_icons,
+            )
             # 只调整固定标题，角色名和计算结果保持统计引擎的输出。
             # fmt: off
             labels = {

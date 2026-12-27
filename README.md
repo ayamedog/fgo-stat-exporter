@@ -6,6 +6,8 @@ FGO 账号统计工具，支持 Windows 和 Android。国服支持扫码和密�
 
 ## 使用
 
+国服和日服的角色信息区和统计图第 08 节均显示终章「支柱七树战」。按八棵空想树分别汇总六个难度的追忆战通关次数，不计决断战。没参与的显示 0 次。旧文件缺少整张关卡记录表时无法统计。
+
 - **Windows**：Windows 10 / 11 64 位，需要 Microsoft Edge WebView2 Runtime。运行 `FGOStatDesktop.exe`，进入页面后点击“选择数据目录”，设置字典和图片缓存的保存位置，之后可以在界面更换。0.4.8 起正式 EXE 已内置扫码所需的应用级固定参数，无需额外配置，可单独分发使用。
 - **Android**：Android 7.0 及以上，支持 `arm64-v8a`、`x86_64`，不支持 32 位设备。需要支持 Web Message Listener 的 Android System WebView 或 Chrome。安装 APK 后运行。
 

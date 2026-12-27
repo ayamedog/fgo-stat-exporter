@@ -15,9 +15,11 @@ __all__ = [
     "BondHistory",
     "CollectionSummary",
     "FavoriteServant",
+    "FinaleRaid",
     "GachaEntry",
     "GachaRankings",
     "Metric",
+    "PillarCount",
     "QuestEntry",
     "QuestRankings",
     "RarityCount",
@@ -216,6 +218,26 @@ class QuestEntry(_SafeModel):
     quest_id: EntityId
     count: Count
     name: PublicName | None = None
+
+
+class PillarCount(_SafeModel):
+    name: PublicName
+    class_id: Literal[1, 2, 3, 4, 5, 6, 7, 28]
+    count: Count | None
+
+
+class FinaleRaid(_SafeModel):
+    pillars: Annotated[tuple[PillarCount, ...], Field(min_length=8, max_length=8)]
+    total: Count | None
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+        if len({pillar.class_id for pillar in self.pillars}) != 8:
+            raise ValueError("REPORT_PILLAR_DUPLICATE")
+        counts = [pillar.count for pillar in self.pillars if pillar.count is not None]
+        if self.total != (sum(counts) if len(counts) == 8 else None):
+            raise ValueError("REPORT_PILLAR_TOTAL_INVALID")
+        return self
 
 
 class QuestRankings(_SafeModel):
@@ -498,6 +520,7 @@ class AnnualReport(_SafeModel):
     bond: Metric[BondHistory]
     gachas: Metric[GachaRankings]
     quests: Metric[QuestRankings]
+    finale_raid: Metric[FinaleRaid] | None = None
     resources: tuple[Metric[ResourceBreakdown], ...]
     supports: Metric[tuple[SupportGroup, ...]] | None = None
     grand_supports: Metric[tuple[GrandSupportEntry, ...]] | None = None

@@ -19,6 +19,31 @@ from fgo_stat_core.infrastructure.report_assets import _validate_png
 _ROOT = Path(__file__).parent / "native_support_ui"
 
 
+def raid_icon(native_dir: Path | None, class_id: int) -> bytes | None:
+    """账号区和长图只取内置且已核验的八个职阶图标。"""
+    from fgo_stat_core.features.report.finale_raid import PILLAR_CLASS_IDS
+
+    if native_dir is None or class_id not in PILLAR_CLASS_IDS:
+        return None
+    name = f"native/class3_{class_id}.png"
+    path = native_dir / name
+    try:
+        if (
+            native_dir.is_symlink()
+            or path.parent.is_symlink()
+            or path.is_symlink()
+            or not path.resolve().is_relative_to(native_dir.resolve())
+            or not path.is_file()
+            or path.stat().st_size > 128 * 1024
+        ):
+            return None
+        expected = json.loads((_ROOT / "asset_hashes.json").read_bytes())[name]
+        data = path.read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == expected else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 class NativeAssetBank:
     """固定发行清单校验原生纹理；公开角色图限定最小文件名与根目录。"""
 

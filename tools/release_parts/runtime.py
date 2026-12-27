@@ -65,6 +65,7 @@ CORE_MODULES = (
     "features/capture_import/schema.py",
     "features/report/__init__.py",
     "features/report/calculator.py",
+    "features/report/finale_raid.py",
     "features/report/gacha_records.py",
     "features/report/parameters.py",
     "features/report/skills.py",

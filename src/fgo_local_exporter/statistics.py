@@ -373,6 +373,9 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
                 pending.extend(value.values())
             elif isinstance(value, list):
                 pending.extend(value)
+        from fgo_stat_core.features.report.finale_raid import finale_raid
+
+        raid = finale_raid(safe["cache"]["replaced"].get("userQuest"))
         body = json.dumps(safe, ensure_ascii=False, separators=(",", ":")).encode()
         return body, {
             "region": region,
@@ -381,6 +384,7 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
             "level": games[0].get("lv"),
             "captured_at": int(server_time),
             "tables": counts,
+            "finale_raid": raid.value.model_dump(mode="json") if raid.value else None,
             "missing_tables": sorted(set(TABLE_FIELDS) - set(counts)),
             "bytes": len(body),
         }

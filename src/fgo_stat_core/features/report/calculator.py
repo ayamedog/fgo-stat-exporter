@@ -32,6 +32,7 @@ from fgo_stat_core.contracts.report import (
     YearCount,
 )
 from fgo_stat_core.contracts.report_master import ReportMasterData
+from fgo_stat_core.features.report.finale_raid import finale_raid
 from fgo_stat_core.features.report.parameters import support_parameters
 from fgo_stat_core.features.report.skills import (
     active_skill_icons,
@@ -1092,6 +1093,7 @@ def build_report(
             bond=context.bond(),
             gachas=context.gachas(),
             quests=context.quests(),
+            finale_raid=finale_raid(snapshot.tables.get("userQuest")),
             resources=context.resources(),
             supports=context.supports() if show_support else None,
             grand_supports=context.grand_supports() if show_support else None,

@@ -149,6 +149,16 @@ def create_app(
     def index():
         return visitor_page("index.html")
 
+    @app.get("/api/raid-icon/<int:class_id>.png")
+    def raid_icon_image(class_id):
+        from fgo_stat_core.infrastructure.native_support_render import raid_icon
+
+        settings = getattr(store.builder, "config", config)
+        data = raid_icon(settings.native_ui_dir, class_id)
+        if not data:
+            return reply({"error": "NOT_FOUND"}, 404)
+        return Response(data, content_type="image/png")
+
     @app.get("/static/<name>")
     def static_file(name):
         if name not in _FILES:

@@ -81,6 +81,17 @@ body{background:#e4f3f7}.canvas{padding:38px 26px 41px}.sheet{border:7px solid #
 /* 两个占比保持同一行，括号内为扣除福袋保底后的结果。 */
 .summon .rate{font-size:64px;white-space:nowrap}
 .summon .rate .rate-after{font-size:.6em;letter-spacing:-.5px;margin-left:12px;white-space:nowrap}
+.raid-box{border:1px solid #bcdfea;border-radius:7px;background:#f5fbfd;padding:13px 11px 19px;color:#55788d}
+.raid-overview{display:flex;justify-content:space-between;align-items:center;padding:0 12px 11px;font-size:16px;border-bottom:1px solid #d9eaf2}
+.raid-overview b.number{font-size:26px;color:#236e99;letter-spacing:0}
+.raid-list{display:flex;align-items:stretch;margin-top:17px}
+.raid-item{width:12.5%;text-align:center;font-size:16px;line-height:1.2}
+.raid-item+.raid-item{border-left:1px solid #d3e8f1}
+.raid-item img,.raid-label{display:block;width:60px;height:60px;margin:0 auto 10px}
+.raid-label{width:100px;font-size:15px;padding-top:11px}
+.raid-item b.number{font-size:29px;letter-spacing:0;color:#225d81}
+.raid-zero b.number{color:#6c8999}
+.raid-missing{margin-top:18px;color:#658596;font-size:16px}
 </style>
 </head>
 <body>
@@ -97,6 +108,7 @@ body{background:#e4f3f7}.canvas{padding:38px 26px 41px}.sheet{border:7px solid #
 {{SUPPORT_SECTION}}
 <section class="section"><div class="section-head"><div class="index">06</div><h2>羁绊礼装</h2><span class="en">BONDS & MEMORIES</span></div>{{BOND}}</section>
 <section class="section"><div class="section-head"><div class="index">07</div><h2>关卡之最</h2><span class="en">BATTLE FOOTPRINTS</span></div>{{QUESTS}}</section>
+{{FINALE_RAID}}
 <div class="demo-ribbon"><b>设计预览 · 所有账号统计、好友 ID 与助战配置均为演示</b><span>STYLE C · SCRAPBOOK / V3</span></div>
 <footer class="footer"><div class="brand">FGO STATS<small>非官方个人统计工具</small></div><div class="footer-meta">统计快照 {{SNAPSHOT}} · Asia/Shanghai<br>统计内容参考 Chaldea · 素材来源 Atlas Academy</div></footer>
 <div class="end-note">非官方作品 · FGO 角色与游戏素材版权归原权利方所有 · 不包含真实账号数据</div>
