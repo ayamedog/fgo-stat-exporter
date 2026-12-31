@@ -357,6 +357,7 @@ class ReportBuilder:
                 "name": svt.name,
                 "class_id": svt.class_id or 0,
                 "limited": bool(svt.obtains and "limited" in svt.obtains),
+                "story": bool(svt.obtains and "story" in svt.obtains),
                 "copies": copies.get(sid, 0) if has_collection else None,
             }
             for sid, svt in master.servants.items()

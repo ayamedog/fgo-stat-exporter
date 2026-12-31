@@ -22,7 +22,7 @@
 
   let serverActive = false, generation = -1, cachedGen = -1, loading = false;
   let payload = null, pickupCache = {};
-  let subView = "boards", groupByServant = false, showNameOnPoster = true, selectedBoardYear = null;
+  let subView = "boards", groupByServant = false, includePermanent = false, showNameOnPoster = true, selectedBoardYear = null;
   let bagDeductions = new Map();
   let filterKind = "all", filterYear = "all", filterSort = "default", filterQuery = "", bagQuery = "", recordPage = 1;
   let posterCanvas = null, posterUrl = "";
@@ -155,7 +155,13 @@
         const sid = upIds[0], meta = svts[String(sid)];
         let b = bySvt.get(sid);
         if (!b) {
-          b = {svtId: sid, name: meta.name || `#${sid}`, className: CLASSES[meta.class_id] || "", limited: Boolean(meta.limited), rawCopies: meta.copies, totalPulls: 0, yearPulls: 0, pools: [], yearPools: []};
+          const isLimited = Boolean(meta.limited), isStory = Boolean(meta.story);
+          b = {
+            svtId: sid, name: meta.name || `#${sid}`, className: CLASSES[meta.class_id] || "",
+            limited: isLimited, story: isStory, nonPermanent: isLimited || isStory,
+            poolTag: isLimited ? "" : (isStory ? "剧情" : "常驻"),
+            rawCopies: meta.copies, totalPulls: 0, yearPulls: 0, pools: [], yearPools: [],
+          };
           bySvt.set(sid, b);
         }
         b.totalPulls += row.pulls; b.pools.push(row);
@@ -179,21 +185,22 @@
     const topUnitsAll = units.filter(u => u.totalPulls > 0).sort((a, b) => b.totalPulls - a.totalPulls || a.svtId - b.svtId);
     const topUnitsYear = units.filter(u => u.yearPulls > 0).sort((a, b) => b.yearPulls - a.yearPulls || a.svtId - b.svtId);
 
-    // 单 UP 限定五星统一先扣除福袋，保留完整前 50 列表供「查看更多」浏览！
-    const limitedAll = units.filter(u => u.limited && u.totalPulls >= MIN_SNIPE_PULLS && u.rawCopies != null).map(u => {
+    // 单 UP 五星默认统计「期间限定 + 剧情限定」，开启「含常驻五星」后纳入全部单 UP 五星，统一先扣除校准宝具
+    const permanentCount = units.filter(u => !u.nonPermanent && u.totalPulls >= MIN_SNIPE_PULLS && u.rawCopies != null && u.rawCopies > 0).length;
+    const eligibleAll = units.filter(u => (includePermanent || u.nonPermanent) && u.totalPulls >= MIN_SNIPE_PULLS && u.rawCopies != null).map(u => {
       const ded = Math.max(0, Math.min(u.rawCopies, bagDeductions.get(u.svtId) || 0));
       const eff = Math.max(0, u.rawCopies - ded);
       return {...u, deducted: ded, effCopies: eff, avg: eff > 0 ? u.totalPulls / eff : Infinity};
     });
-    const eff50 = limitedAll.filter(u => u.totalPulls >= MIN_EFF_PULLS);
+    const eff50 = eligibleAll.filter(u => u.totalPulls >= MIN_EFF_PULLS);
 
-    const snipe1 = limitedAll.filter(u => u.effCopies === 1).sort((a, b) => a.totalPulls - b.totalPulls || a.pools.length - b.pools.length || a.svtId - b.svtId);
+    const snipe1 = eligibleAll.filter(u => u.effCopies === 1).sort((a, b) => a.totalPulls - b.totalPulls || a.pools.length - b.pools.length || a.svtId - b.svtId);
     const brightest = eff50.filter(u => u.effCopies >= 2).sort((a, b) => a.avg - b.avg || b.totalPulls - a.totalPulls);
     const toughest = eff50.filter(u => u.effCopies >= 1).sort((a, b) => b.avg - a.avg || b.totalPulls - a.totalPulls);
     const smoothestNp5 = eff50.filter(u => u.effCopies >= 5).sort((a, b) => a.avg - b.avg || b.totalPulls - a.totalPulls);
     const missed = units.filter(u => u.rawCopies === 0 && u.totalPulls > 0).sort((a, b) => b.totalPulls - a.totalPulls || a.svtId - b.svtId);
 
-    const bagList = limitedAll.filter(u => u.rawCopies > 0).sort((a, b) => b.totalPulls - a.totalPulls);
+    const bagList = eligibleAll.filter(u => u.rawCopies > 0).sort((a, b) => b.totalPulls - a.totalPulls);
     const years = [...new Set(allPools.map(r => r.year).filter(Boolean))].sort((a, b) => b - a);
     const summonPools = allPools.filter(r => r.pulls > 0 && r.id >= 100 && r.kind !== "friend");
     const totalSummonPulls = summonPools.reduce((s, r) => s + r.pulls, 0);
@@ -203,7 +210,7 @@
       totalSummonPools: summonPools.length,
       totalSummonPulls,
       topPoolsAll, topPoolsYear, topUnitsAll, topUnitsYear,
-      snipe1, brightest, toughest, smoothestNp5, missed, bagList,
+      snipe1, brightest, toughest, smoothestNp5, missed, bagList, permanentCount,
     };
   }
 
@@ -453,9 +460,10 @@
     const mainCol = el("div", "draws-wb-main");
     const sideCol = el("div", "draws-wb-side");
 
+    const scopeLabel = includePermanent ? "单 UP 全部五星（含常驻）" : "单 UP 限定／剧情限定";
     const toEffItem = (u, isSnipe = false) => ({
       sid: u.svtId, region: m.region, title: u.name,
-      sub: `${u.className} · ${u.pools.length} 池共 ${fmt(u.totalPulls)} 抽${u.deducted ? ` · 已扣福袋 ${u.deducted} 宝` : ""}`,
+      sub: `${u.className}${u.poolTag ? ` · ${u.poolTag}` : ""} · ${u.pools.length} 池共 ${fmt(u.totalPulls)} 抽${u.deducted ? ` · 已扣 ${u.deducted} 宝` : ""}`,
       value: isSnipe ? fmt(u.totalPulls) : fmtAvg(u.avg),
       unit: isSnipe ? "抽" : "抽/宝",
       copies: u.effCopies,
@@ -467,7 +475,7 @@
       title: "⚡ 一发入魂 · 低抽直出",
       chip: "1 宝 · 不含福袋",
       allItems: m.snipe1.map(u => toEffItem(u, true)),
-      footText: "扣除福袋后为 1 宝，按投入抽数由低到高。",
+      footText: `${scopeLabel}校准后为 1 宝，按投入抽数由低到高。`,
       themeCls: "theme-snipe",
       tagMark: "⚡",
     }));
@@ -479,14 +487,14 @@
         title: "☀ 欧气高光",
         chip: "≥2 宝 · 均抽最低",
         allItems: m.brightest.map(u => toEffItem(u)),
-        footText: "单 UP 限定满 50 抽且 ≥ 2 宝（不含福袋）。",
+        footText: `${scopeLabel}满 50 抽且 ≥ 2 宝（不含校准扣除）。`,
         themeCls: "theme-lucky",
       }),
       makeBoard({
         title: "▲ 苦战沉船录",
         chip: "≥1 宝 · 均抽最高",
         allItems: m.toughest.map(u => toEffItem(u)),
-        footText: "单 UP 限定满 50 抽且 ≥ 1 宝（不含福袋）。",
+        footText: `${scopeLabel}满 50 抽且 ≥ 1 宝（不含校准扣除）。`,
         themeCls: "theme-unlucky",
       })
     );
@@ -497,7 +505,7 @@
       title: "♛ 满宝最顺手 · 五宝殿堂",
       chip: "五宝及以上",
       allItems: m.smoothestNp5.map(u => toEffItem(u)),
-      footText: "限定五星满五宝及以上最省圣晶石（不含福袋）。",
+      footText: `${scopeLabel}满五宝及以上最省圣晶石（不含校准扣除）。`,
       themeCls: "theme-np5",
       badgePrefix: "♛ ",
     }));
@@ -518,13 +526,13 @@
       emptyText: "你投过单 UP 圣晶石池的五星全接回迦啦！",
     }));
 
-    // 右侧边栏下：零横向溢出精密工具卡 · 福袋保底校准
+    // 右侧边栏下：零横向溢出精密工具卡 · 福袋／自选／歪出校准
     const totalDed = [...bagDeductions.values()].reduce((a, b) => a + b, 0);
     const bagCard = el("section", "draws-card theme-tool");
     const bagHead = el("div", "draws-card-head");
-    bagHead.append(el("h4", "", "⚙ 福袋保底校准"), el("span", "", totalDed ? `已扣 ${totalDed} 宝` : "未扣除"));
+    bagHead.append(el("h4", "", "⚙ 宝具校准（福袋／自选／歪出）"), el("span", "", totalDed ? `已扣 ${totalDed} 宝` : "未扣除"));
     const bagInner = el("div", "draws-bag-inner");
-    bagInner.append(el("p", "draws-rule-note", "扣除福袋白给的宝具后，左侧全部四个榜单实时重算："));
+    bagInner.append(el("p", "draws-rule-note", "扣除福袋、自选或歪出的宝具后，左侧全部四个榜单实时重算："));
     const bagTools = el("div", "draws-bag-tools"), bagListEl = el("div", "bag-side-list");
     const bagSearch = el("input"); bagSearch.type = "search"; bagSearch.placeholder = "搜索从者名称…"; bagSearch.value = bagQuery;
     const bagClear = el("button", "button light bag-reset-btn", "归零"); bagClear.type = "button";
@@ -535,7 +543,7 @@
       const q = bagQuery.trim().toLowerCase();
       for (const u of m.bagList.filter(u => !q || u.name.toLowerCase().includes(q))) {
         const c = el("div", "draws-bag-card"), meta = el("div", "draws-bag-meta"), st = el("div", "draws-stepper");
-        meta.append(el("b", "", u.name), el("small", "", `${u.rawCopies} 宝 · ${fmt(u.totalPulls)} 抽`));
+        meta.append(el("b", "", u.name), el("small", "", `${u.rawCopies} 宝 · ${fmt(u.totalPulls)} 抽${u.poolTag ? ` · ${u.poolTag}` : ""}`));
         const cur = bagDeductions.get(u.svtId) || 0;
         const stepBtn = (txt, delta) => {
           const b = el("button", "", txt); b.type = "button";
@@ -685,6 +693,15 @@
         modeSeg.append(b);
       }
       leftTools.append(modeSeg);
+
+      const scopeSeg = el("div", "draws-seg");
+      const permHint = m.permanentCount ? ` (+${m.permanentCount})` : "";
+      for (const [label, incPerm] of [["限定／剧情限定", false], [`含常驻五星${permHint}`, true]]) {
+        const b = el("button", "", label); b.type = "button"; b.setAttribute("aria-pressed", String(includePermanent === incPerm));
+        b.addEventListener("click", () => { if (includePermanent !== incPerm) { includePermanent = incPerm; renderDraws(); } });
+        scopeSeg.append(b);
+      }
+      leftTools.append(scopeSeg);
     }
     subnav.append(leftTools);
 
