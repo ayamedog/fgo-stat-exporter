@@ -25,6 +25,10 @@ __all__ = ["PublicResourceClient", "ResourceCatalog", "discover_catalog", "valid
 _DATA = "https://raw.githubusercontent.com/chaldea-center/chaldea-data/main/dist/"
 _DATA_CN = "https://data-cn.chaldea.center/"
 _DATA_MIRROR = "https://data.chaldea.center/"
+_MASTER_LATEST_URL = "https://stats.fate-go.top/master-latest.json"
+_CDN_BLOBS = "https://yx5679.com/fgo-stats/master/blobs/"
+_CDN_DATA = "https://yx5679.com/fgo-stats/master/data/"
+_CDN_ATLAS = "https://yx5679.com/fgo-stats/master/atlas/"
 _ATLAS_ORIGIN = "https://api.atlasacademy.io/"
 _ATLAS_CN_ORIGIN = "https://api.atlas.chaldea.center/"
 _INFO = _ATLAS_ORIGIN + "export/CN/info.json"
@@ -76,9 +80,17 @@ def validate_url(url):
             parsed.netloc in {"data-cn.chaldea.center", "data.chaldea.center"}
             and re.fullmatch(r"/[A-Za-z0-9_.-]+\.json", parsed.path)
         )
+        or (
+            parsed.netloc == "yx5679.com"
+            and re.fullmatch(
+                r"/fgo-stats/master/(?:data/[A-Za-z0-9_.-]+\.json|blobs/[A-Za-z0-9_.-]+\.[0-9a-f]{16}\.json)",
+                parsed.path,
+            )
+        )
+        or url == _MASTER_LATEST_URL
     ) or url in {
         origin + path
-        for origin in (_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN)
+        for origin in (_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN, _CDN_ATLAS)
         for path in _ATLAS_PATHS
     }
     if not allowed:
@@ -131,12 +143,63 @@ _RACE_DELAY = 1.5
 
 
 class PublicResourceClient:
-    def __init__(self):
+    def __init__(self, source_mode: str = "cdn"):
         self._pref_lock = threading.Lock()
+        self._source_mode = "default" if source_mode == "default" else "cdn"
         self._preferred_data: str | None = None
         self._preferred_atlas: str | None = None
+        self._cdn_blob_map: dict[str, str] = {}
+        self._cdn_index_at: float = 0.0
+        self.latest_client_release: dict | None = None
         self._pool_lock = threading.Lock()
         self._pools: dict[str, httpx.Client] = {}
+
+    def set_source_mode(self, mode: str) -> None:
+        normalized = "default" if mode == "default" else "cdn"
+        with self._pref_lock:
+            self._source_mode = normalized
+            self._preferred_data = None
+            self._preferred_atlas = None
+            self._cdn_index_at = 0.0
+
+    def refresh_cdn_index(self, *, stop=None, force: bool = False) -> dict[str, str]:
+        """从 /master-latest.json（no-store，~2KB）读取最新不可变哈希文件映射，彻底消除 CDN 旧缓存。"""
+        with self._pref_lock:
+            if self._source_mode != "cdn":
+                return {}
+            if not force and self._cdn_blob_map and time.monotonic() - self._cdn_index_at < 30.0:
+                return dict(self._cdn_blob_map)
+        try:
+            openers = self._build_openers()
+            raw = self._try_candidate(_MASTER_LATEST_URL, openers, 256 * 1024, stop=stop)
+            doc = _json(raw)
+            if not isinstance(doc, dict) or doc.get("schema") != "fgo_master_latest.v1":
+                return {}
+            cdn_base = doc.get("cdn_base")
+            files = doc.get("files")
+            if cdn_base != _CDN_BLOBS or not isinstance(files, dict):
+                return {}
+            mapping: dict[str, str] = {}
+            for logical_key, meta in files.items():
+                if not isinstance(logical_key, str) or not isinstance(meta, dict):
+                    continue
+                blob = meta.get("blob")
+                if not isinstance(blob, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.[0-9a-f]{16}\.json", blob):
+                    continue
+                mapping[logical_key] = _CDN_BLOBS + blob
+            client_info = doc.get("client")
+            with self._pref_lock:
+                self._cdn_blob_map = mapping
+                self._cdn_index_at = time.monotonic()
+                if isinstance(client_info, dict):
+                    self.latest_client_release = client_info
+            return mapping
+        except ExportError as error:
+            if error.code == "CANCELLED":
+                raise
+            return {}
+        except Exception:
+            return {}
 
     def _get_httpx_pool(self, proxy_url: str | None) -> httpx.Client:
         key = proxy_url or ""
@@ -244,11 +307,33 @@ class PublicResourceClient:
 
     def _ordered_candidates(self, url):
         candidates = _candidate_urls(url)
-        if len(candidates) <= 1:
-            return candidates
         with self._pref_lock:
+            mode = self._source_mode
             pref_data = self._preferred_data
             pref_atlas = self._preferred_atlas
+            blob_map = self._cdn_blob_map
+        if mode == "cdn":
+            logical_key = None
+            if url == _EXTRA:
+                logical_key = "data/mstGachaCNExtra.json"
+            elif url.startswith((_DATA, _DATA_CN, _DATA_MIRROR)):
+                for prefix in (_DATA, _DATA_CN, _DATA_MIRROR):
+                    if url.startswith(prefix):
+                        logical_key = "data/" + url.removeprefix(prefix)
+                        break
+            elif url.startswith((_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN)):
+                for prefix in (_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN):
+                    if url.startswith(prefix):
+                        logical_key = "atlas/" + url.removeprefix(prefix)
+                        break
+            if logical_key:
+                # 优先走 /master-latest.json 下发的不可变哈希 URL（0 延迟、永不命中 CDN 旧缓存）
+                cdn_url = blob_map.get(logical_key)
+                if cdn_url and cdn_url not in candidates:
+                    return (cdn_url, *candidates)
+                # 仅当索引未拉取成功时兜底走原上游候选（不走可能被缓存的旧同名 CDN 路径）
+        if len(candidates) <= 1:
+            return candidates
         if url.startswith((_DATA, _DATA_CN, _DATA_MIRROR)) and pref_data:
             preferred = [c for c in candidates if c.startswith(pref_data)]
             rest = [c for c in candidates if not c.startswith(pref_data)]
@@ -654,6 +739,8 @@ class ResourceCatalog:
 
     def verify_current(self, client, stop):
         """下载前后并发比较源站版本，避免把更新过程中的两批文件混用。"""
+        if hasattr(client, "refresh_cdn_index"):
+            client.refresh_cdn_index(stop=stop, force=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             f_ver = pool.submit(client.get, _DATA + "version.json", 256 * 1024, stop=stop)
             f_info = pool.submit(client.get, _INFO, 64 * 1024, stop=stop)
@@ -673,6 +760,8 @@ class ResourceCatalog:
 
 
 def discover_catalog(client, stop):
+    if hasattr(client, "refresh_cdn_index"):
+        client.refresh_cdn_index(stop=stop, force=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         f_raw = pool.submit(client.get, _DATA + "version.json", 256 * 1024, stop=stop)
         f_info = pool.submit(client.get, _INFO, 64 * 1024, stop=stop)

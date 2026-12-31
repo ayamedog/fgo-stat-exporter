@@ -59,7 +59,7 @@ class DesktopBridge:
         self._storage = storage or StorageSettings()
         self._selecting_directory = self._initializing_resources = False
 
-    def _initialize_resources(self):
+    def _initialize_resources(self, *, start_update=True):
         """仅在已有数据目录时启用字典；复制和下载的进度由状态接口显示。"""
         resources = self._resources
         with self._lock:
@@ -72,7 +72,8 @@ class DesktopBridge:
             )
             if active is not None:
                 self._attach_resources(active)
-            resources.prepare(self._attach_resources)
+            if start_update:
+                resources.prepare(self._attach_resources)
         except Exception as error:
             with resources.lock:
                 resources.phase = "error"
@@ -82,6 +83,22 @@ class DesktopBridge:
         finally:
             with self._lock:
                 self._initializing_resources = False
+
+    def _start_deferred_update(self):
+        resources = self._resources
+        if resources is None or resources.stop.is_set():
+            return
+        try:
+            resources.prepare(self._attach_resources)
+        except ExportError as error:
+            if error.code != "OPERATION_NOT_READY":
+                with resources.lock:
+                    resources.phase = "error"
+                    resources.error = error.code
+        except Exception:
+            with resources.lock:
+                resources.phase = "error"
+                resources.error = "RESOURCE_PREPARE_FAILED"
 
     def _require_resources(self):
         with self._lock:
@@ -220,6 +237,26 @@ class DesktopBridge:
         if not webbrowser.open(
             "https://github.com/ayamedog/fgo-stat-exporter", new=2, autoraise=True
         ):
+            raise ExportError("BROWSER_UNAVAILABLE")
+
+    @_safe
+    def open_download_url(self, url=""):
+        """只打开经白名单校验的夸克网盘下载地址，不自动下载或执行文件。"""
+        from urllib.parse import urlsplit
+
+        from fgo_local_exporter.client_update import DEFAULT_QUARK_URL
+
+        target = DEFAULT_QUARK_URL
+        if isinstance(url, str) and url.strip():
+            parsed = urlsplit(url.strip())
+            if (
+                parsed.scheme == "https"
+                and parsed.netloc == "pan.quark.cn"
+                and parsed.path.startswith("/s/")
+                and len(url.strip()) <= 256
+            ):
+                target = url.strip()
+        if not webbrowser.open(target, new=2, autoraise=True):
             raise ExportError("BROWSER_UNAVAILABLE")
 
     def _attach_resources(self, root):

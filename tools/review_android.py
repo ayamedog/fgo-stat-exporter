@@ -698,6 +698,7 @@ AUTHORIZED_PAGES = frozenset(
         "fgo_local_exporter/ui/captcha-frame.js",
         "fgo_local_exporter/ui/career/peers.js",
         "fgo_local_exporter/ui/career/poster.js",
+        "fgo_local_exporter/ui/career/classic-canvas.js",
         "fgo_local_exporter/ui/career/treasure.js",
         "fgo_local_exporter/ui/career/inline-poster.js",
         "fgo_local_exporter/ui/career/draws-stats.js",

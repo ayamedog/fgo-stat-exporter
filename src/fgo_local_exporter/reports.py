@@ -128,11 +128,27 @@ class ReportBuilder:
                 snapshot, master, report, self.career_costs(), include_supports=True
             )
             specs = career_asset_specs(self.config.data_dir, data)
-            spec_map = {spec.filename: spec for spec in specs}
+            classic_specs = plan_report_assets(
+                report, self.config.data_dir, native_support=False
+            )
+            spec_map: dict = {spec.filename: spec for spec in specs}
+            for cspec in classic_specs:
+                spec_map.setdefault(cspec.filename, cspec)
+            if (
+                self.config.native_ui_dir is not None
+                and report.finale_raid
+                and report.finale_raid.value
+            ):
+                for pillar in report.finale_raid.value.pillars:
+                    key = f"class-{pillar.class_id}.png"
+                    local_icon = self.config.native_ui_dir / f"native/class3_{pillar.class_id}.png"
+                    if local_icon.is_file() and not local_icon.is_symlink():
+                        spec_map[key] = local_icon
             data["assets"] = {
-                spec.filename: {"url": f"/api/career/asset/{spec.filename}"}
-                for spec in specs
+                name: {"url": f"/api/career/asset/{name}"}
+                for name in spec_map
             }
+            data["classic_report"] = report.model_dump(mode="json")
             grand_png = b""
             if (
                 self.config.native_ui_dir is not None
@@ -195,6 +211,15 @@ class ReportBuilder:
             raise ExportError("REPORT_BUILD_FAILED") from None
 
     def career_asset(self, spec):
+        if isinstance(spec, Path):
+            if (
+                self.config.native_ui_dir is None
+                or spec.is_symlink()
+                or not spec.is_file()
+                or self.config.native_ui_dir.resolve() not in spec.resolve().parents
+            ):
+                raise ExportError("REPORT_IMAGE_MISSING")
+            return spec.read_bytes()
         from fgo_stat_core.infrastructure.public_download import PublicImageDownloader
         from fgo_stat_core.infrastructure.report_assets import fetch_report_assets
 
@@ -213,6 +238,63 @@ class ReportBuilder:
         if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
             raise ExportError("REPORT_IMAGE_MISSING")
         return path.read_bytes()
+
+    def classic_support_panels(self, raw):
+        """使用共享原生游戏风助战渲染器生成经典统计图所需的全部助战面板 PNG。"""
+        from fgo_stat_core.features.capture_import.parser import parse_capture
+        from fgo_stat_core.features.report.calculator import build_report
+        from fgo_stat_core.infrastructure.native_support_adapter import native_panels
+        from fgo_stat_core.infrastructure.native_support_render import render_native_blocks
+        from fgo_stat_core.infrastructure.report_assets import plan_report_assets
+
+        if self.config.native_ui_dir is None:
+            return []
+        if self.revision() != self._revision:
+            raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
+        snapshot = parse_capture(
+            raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+        )
+        master = self.master(snapshot.region)
+        report = build_report(
+            snapshot,
+            master,
+            generated_at=int(time.time()),
+            show_friend_code=False,
+            show_support=True,
+        )
+        panels_meta = native_panels(report)
+        if not panels_meta:
+            return []
+        sup_specs = [
+            spec
+            for spec in plan_report_assets(report, self.config.data_dir, native_support=True)
+            if spec.filename.startswith(("narrow-", "equip-"))
+        ]
+        if sup_specs:
+            asyncio.run(
+                _prepare_images(
+                    sup_specs,
+                    self.config.asset_dir,
+                    threading.Event(),
+                    lambda *_a: None,
+                    timeout=35,
+                )
+            )
+        _, native_assets = render_native_blocks(
+            report,
+            self.config.asset_dir,
+            self.config.native_ui_dir,
+            **({"header_font": self.config.header_font} if self.config.header_font else {}),
+            **({"regular_font": self.config.regular_font} if self.config.regular_font else {}),
+        )
+        result = []
+        for idx, panel in enumerate(panels_meta):
+            title = "冠位助战" if panel.card == "grand" else panel.title.split(" · ", 1)[0]
+            uri = f"report-native:{idx}-both.png"
+            png_bytes = native_assets.get(uri)
+            if png_bytes:
+                result.append((title, png_bytes))
+        return result
 
     def gacha_draws(self, raw):
         from datetime import datetime
@@ -280,6 +362,8 @@ class ReportBuilder:
             for sid, svt in master.servants.items()
             if svt.rarity == 5 and svt.playable
         }
+        from fgo_stat_core.features.report.gacha_pickups import resolve_gacha_pickup_ids
+
         records = [
             {
                 "id": r.gacha_id,
@@ -289,6 +373,12 @@ class ReportBuilder:
                 "opened_at": r.opened_at,
                 "closed_at": r.closed_at,
                 "image_id": r.image_id,
+                **(
+                    {"pickup_ids": list(pids)}
+                    if r.kind in {"stone", "unknown"}
+                    and (pids := resolve_gacha_pickup_ids(history.region, r.gacha_id, r.name, master))
+                    else {}
+                ),
             }
             for r in history.records
         ]

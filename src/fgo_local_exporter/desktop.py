@@ -36,6 +36,12 @@ class _SilentHandler(WSGIRequestHandler):
 def create_desktop_app(config, bridge):
     app = create_app(config)
     bridge._store = app.extensions["local_store"]
+    app.extensions["resource_manager_getter"] = lambda: bridge._resources
+    app.extensions["resource_retry"] = (
+        lambda: bridge._resources.restart_prepare(bridge._attach_resources)
+        if bridge._resources is not None
+        else None
+    )
     bridge._restore_profile()
 
     @app.get("/desktop.js")
@@ -97,7 +103,7 @@ def main():
     if bundled.is_dir():
         bridge._asset_root = bundled
     if resources is not None:
-        bridge._initialize_resources()
+        bridge._initialize_resources(start_update=False)
     window = webview.create_window(
         f"FGO 抓包统计 {__version__}",
         config.origin,
@@ -105,8 +111,25 @@ def main():
         width=1280,
         height=900,
         min_size=(1000, 720),
+        shadow=False,
+        background_color="#e4f3f7",
     )
     bridge._window = window
+    fallback_timer = None
+    if resources is not None:
+        started_update = threading.Event()
+
+        def _kick_update(*_args, **_kwargs):
+            if not started_update.is_set():
+                started_update.set()
+                bridge._start_deferred_update()
+
+        events = getattr(window, "events", None)
+        if events is not None and hasattr(events, "loaded"):
+            events.loaded += _kick_update
+        fallback_timer = threading.Timer(2.5, _kick_update)
+        fallback_timer.daemon = True
+        fallback_timer.start()
     webview.settings["ALLOW_DOWNLOADS"] = False
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
@@ -121,6 +144,8 @@ def main():
                 storage_path=str(browser_directory),
             )
     finally:
+        if fallback_timer is not None:
+            fallback_timer.cancel()
         if bridge._resources is not None:
             bridge._resources.stop.set()
         bridge._store.close()

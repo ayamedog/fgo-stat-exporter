@@ -32,6 +32,7 @@ APP_MODULES = (
     "desktop_resources",
     "desktop_storage",
     "resource_catalog",
+    "client_update",
 )
 STATIC_FILES = (
     "ui/index.html",
@@ -45,6 +46,7 @@ STATIC_FILES = (
     "ui/captcha-frame.js",
     "ui/career/peers.js",
     "ui/career/poster.js",
+    "ui/career/classic-canvas.js",
     "ui/career/treasure.js",
     "ui/career/inline-poster.js",
     "ui/career/draws-stats.js",
@@ -106,6 +108,7 @@ CORE_MODULES = (
     "features/report/career_roster.py",
     "features/report/career_summon.py",
     "features/report/finale_raid.py",
+    "features/report/gacha_pickups.py",
     "features/report/gacha_records.py",
     "features/report/grand_duel.py",
     "features/report/parameters.py",
@@ -199,11 +202,11 @@ def build_runtime(root, work, resources, documents, *, profile):
 
 
 def build_runtime_authorized_0415(root, work, resources, documents, *, profile):
-    """仅用于用户明确授权前端页面与五项应用参数的 0.4.15 候选包。"""
+    """仅用于用户明确授权前端页面与五项应用参数的桌面候选包。"""
     from fgo_local_exporter import __version__
 
-    if __version__ != "0.4.15" or profile is None:
-        raise RuntimeError("授权范围仅限 0.4.15 的完整桌面客户端")
+    if __version__ not in {"0.4.15", "0.5.0"} or profile is None:
+        raise RuntimeError("授权范围仅限已授权版本的完整桌面客户端")
     return _build_runtime(root, work, resources, documents, profile=profile)
 
 

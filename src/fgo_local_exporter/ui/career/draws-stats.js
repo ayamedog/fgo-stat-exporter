@@ -137,7 +137,7 @@
 
     for (const rec of (payload.records || [])) {
       const year = tzYear(rec.opened_at, region);
-      const upIds = (pickups[String(rec.id)] || []).filter(id => svts[String(id)]);
+      const upIds = (pickups[String(rec.id)] || (Array.isArray(rec.pickup_ids) && rec.pickup_ids.length ? rec.pickup_ids : [])).filter(id => svts[String(id)]);
       const headSvtId = upIds[0] || null;
       const headSvt = headSvtId ? svts[String(headSvtId)] : null;
       const row = {

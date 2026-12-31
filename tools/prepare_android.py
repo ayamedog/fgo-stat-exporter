@@ -40,6 +40,7 @@ MODULES = (
     "desktop_reports",
     "desktop_resources",
     "resource_catalog",
+    "client_update",
     "mobile",
 )
 DATA = (
@@ -54,6 +55,7 @@ DATA = (
     "ui/captcha-frame.js",
     "ui/career/peers.js",
     "ui/career/poster.js",
+    "ui/career/classic-canvas.js",
     "ui/career/treasure.js",
     "ui/career/inline-poster.js",
     "ui/career/draws-stats.js",

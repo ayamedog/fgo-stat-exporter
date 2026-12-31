@@ -1,6 +1,7 @@
 """仅从公开图片源读取有界内容，不携带账号信息；支持系统代理并在代理不可用时回退直连。"""
 
 import asyncio
+import io
 import re
 from contextlib import asynccontextmanager
 from typing import Protocol
@@ -10,7 +11,24 @@ import httpx
 
 from fgo_stat_core.contracts.models import CaptureError
 
-__all__ = ["ImageDownloader", "PublicImageDownloader"]
+__all__ = [
+    "ImageDownloader",
+    "PublicImageDownloader",
+    "get_image_source_mode",
+    "set_image_source_mode",
+]
+
+_IMAGE_SOURCE_MODE = "cdn"
+_CDN_ATLAS_PREFIX = "https://yx5679.com/fgo-stats/atlas"
+
+
+def get_image_source_mode() -> str:
+    return _IMAGE_SOURCE_MODE
+
+
+def set_image_source_mode(mode: str) -> None:
+    global _IMAGE_SOURCE_MODE
+    _IMAGE_SOURCE_MODE = "default" if mode == "default" else "cdn"
 
 
 class ImageDownloader(Protocol):
@@ -77,16 +95,23 @@ class PublicImageDownloader:
             raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED") from None
 
     async def _choose(self, path):
-        async def read(host, delay):
+        async def read(url, delay):
             if delay:
                 await asyncio.sleep(delay)
-            return await self._read(host + path)
+            return await self._read(url)
+
+        if _IMAGE_SOURCE_MODE == "cdn" and path.endswith(".png"):
+            cdn_url = _CDN_ATLAS_PREFIX + path[:-4] + ".webp"
+            try:
+                return await self._read(cdn_url, accept_webp=True)
+            except (CaptureError, httpx.HTTPError, OSError, TimeoutError):
+                pass
 
         # 每张图独立选择线路，避免某张图或一个站点拖住整批下载。
         primary = self._source or _SOURCES[0]
         sources = (primary, next(host for host in _SOURCES if host != primary))
         tasks = {
-            asyncio.create_task(read(host, delay)): host
+            asyncio.create_task(read(host + path, delay)): host
             for host, delay in zip(sources, (0, 0.6), strict=True)
         }
         pending = set(tasks)
@@ -113,13 +138,13 @@ class PublicImageDownloader:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _read(self, url):
+    async def _read(self, url, *, accept_webp: bool = False):
         try:
-            return await self._read_once(url, direct=False)
+            return await self._read_once(url, direct=False, accept_webp=accept_webp)
         except (httpx.HTTPError, OSError, TimeoutError):
-            return await self._read_once(url, direct=True)
+            return await self._read_once(url, direct=True, accept_webp=accept_webp)
 
-    async def _read_once(self, url, *, direct: bool):
+    async def _read_once(self, url, *, direct: bool, accept_webp: bool = False):
         async with self._connection(direct=direct) as client:
             request = client.build_request(
                 "GET",
@@ -145,9 +170,21 @@ class PublicImageDownloader:
                 if length is not None and count != int(length):
                     raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED")
                 raw = b"".join(chunks)
-                if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED")
-                return raw
+                if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return raw
+                if accept_webp and len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                    from PIL import Image
+
+                    with Image.open(io.BytesIO(raw)) as img:
+                        if img.width > 4096 or img.height > 4096 or img.width * img.height > 8_000_000:
+                            raise CaptureError("REPORT_IMAGE_TOO_LARGE")
+                        buf = io.BytesIO()
+                        img.save(buf, format="PNG")
+                        out = buf.getvalue()
+                        if len(out) > self.limit:
+                            raise CaptureError("REPORT_IMAGE_TOO_LARGE")
+                        return out
+                raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED")
             finally:
                 await response.aclose()
 

@@ -297,6 +297,8 @@ public final class MainActivity extends Activity {
                 case "open_repository":
                     if (args.length() != 0) throw new IllegalArgumentException();
                     openRepository(id, reply); return;
+                case "open_download_url":
+                    openDownloadUrl(args.length() >= 1 ? args.optString(0, "") : "", id, reply); return;
                 case "save_json":
                     save(runtime.callAttr("export_json").toJava(byte[].class), "fgo-original.json", "application/json", id, reply); return;
                 case "save_image": {
@@ -423,6 +425,32 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_REPOSITORY)));
+                post(reply, new JSONObject().put("id", id).put("ok", true));
+            } catch (ActivityNotFoundException | SecurityException error) {
+                failed(reply, id, "BROWSER_UNAVAILABLE");
+            } catch (JSONException error) {
+                failed(reply, id, "LOCAL_OPERATION_FAILED");
+            }
+        });
+    }
+
+    private void openDownloadUrl(String rawUrl, String id, JavaScriptReplyProxy reply) {
+        String target = "https://pan.quark.cn/s/e3713a5de104?pwd=PYGB";
+        if (rawUrl != null) {
+            String trimmed = rawUrl.trim();
+            Uri parsed = Uri.parse(trimmed);
+            if ("https".equals(parsed.getScheme())
+                && "pan.quark.cn".equals(parsed.getHost())
+                && parsed.getPath() != null
+                && parsed.getPath().startsWith("/s/")
+                && trimmed.length() <= 256) {
+                target = trimmed;
+            }
+        }
+        final String finalTarget = target;
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(finalTarget)));
                 post(reply, new JSONObject().put("id", id).put("ok", true));
             } catch (ActivityNotFoundException | SecurityException error) {
                 failed(reply, id, "BROWSER_UNAVAILABLE");

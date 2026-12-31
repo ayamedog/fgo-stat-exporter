@@ -34,6 +34,7 @@
   let selectedStyle = "newspaper";
   let classicTaskCtrl = null, classicWorker = null, classicRenderingKey = "", classicPrewarmTimer = 0;
   const classicCanvasCache = new Map();
+  let classicSupportPanels = null, classicSupportLoading = false, classicSupportPromise = null;
   let honorList = [], honorIdx = 0, drawerOpen = false;
   let currentCanvas = null, saveUrl = "";
   let pending = null, pendingGen = -1, drawTimer = 0, fontsLoaded = false, treasureReady = false;
@@ -121,6 +122,14 @@
       try { cv.width = cv.height = 1; } catch (_) {}
     }
     classicCanvasCache.clear();
+    if (Array.isArray(classicSupportPanels)) {
+      for (const p of classicSupportPanels) {
+        if (p?.canvas?.src?.startsWith("blob:")) URL.revokeObjectURL(p.canvas.src);
+      }
+    }
+    classicSupportPanels = null;
+    classicSupportLoading = false;
+    classicSupportPromise = null;
   }
 
   // 仅在用户主动清除或开始新取数时调用；3 分钟服务端到期绝不调用！
@@ -305,8 +314,8 @@
         assetDone++;
         assetWorkers--;
         if (gen === cachedGen && cachedData) {
-          if (assetQueue.length === 0 && assetWorkers === 0) scheduleDraw(20);
-          else scheduleDraw(240);
+          if (assetQueue.length === 0 && assetWorkers === 0) scheduleDraw(20, {allowClassic: true});
+          else scheduleDraw(240, {allowClassic: true});
         }
         pumpAssetQueue(gen);
       });
@@ -751,27 +760,97 @@
     }
   }
 
+  async function ensureClassicSupportPanels() {
+    if (!cachedData?.classic_report) return null;
+    if (Array.isArray(classicSupportPanels)) return classicSupportPanels;
+    if (classicSupportPromise) return classicSupportPromise;
+    const gen = cachedGen;
+    classicSupportLoading = true;
+    classicSupportPromise = (async () => {
+      try {
+        const res = await fetch(BASE + "/api/career/classic-supports", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const val = await res.json();
+        const list = Array.isArray(val?.panels) ? val.panels : [];
+        const loaded = [];
+        for (const item of list) {
+          if (gen !== cachedGen) return null;
+          if (!item?.url) continue;
+          try {
+            const ir = await fetch(BASE + item.url, {credentials: "same-origin", cache: "no-store"});
+            if (!ir.ok) continue;
+            const blob = await ir.blob();
+            if (gen !== cachedGen || !blob.size) continue;
+            const objUrl = URL.createObjectURL(blob);
+            const img = new Image();
+            img.decoding = "async";
+            img.src = objUrl;
+            try { await img.decode(); } catch (_) { URL.revokeObjectURL(objUrl); continue; }
+            if (gen !== cachedGen) { URL.revokeObjectURL(objUrl); return null; }
+            loaded.push({
+              title: item.title || "助战编成",
+              canvas: img,
+              width: img.naturalWidth || 1138,
+              height: img.naturalHeight || 484,
+            });
+          } catch (_) {}
+        }
+        if (gen !== cachedGen) {
+          for (const p of loaded) {
+            if (p.canvas?.src?.startsWith("blob:")) URL.revokeObjectURL(p.canvas.src);
+          }
+          return null;
+        }
+        classicSupportPanels = loaded;
+        return loaded;
+      } catch (_) {
+        return null;
+      } finally {
+        classicSupportLoading = false;
+        classicSupportPromise = null;
+        if (gen === cachedGen && selectedStyle === "classic") {
+          scheduleDraw(20, {allowClassic: true});
+        }
+      }
+    })();
+    return classicSupportPromise;
+  }
+
   function scheduleClassicPrewarm() {
     window.clearTimeout(classicPrewarmTimer);
-    if (!cachedClassic || selectedStyle === "classic") return;
+    if (!cachedData?.classic_report) return;
+    if (typeof window.ClassicPoster?.collectRequiredAssetKeys === "function") {
+      const keys = new Set(
+        window.ClassicPoster.collectRequiredAssetKeys(cachedData.classic_report).map(k =>
+          k.endsWith(".png") ? k.slice(0, -4) : k
+        )
+      );
+      enqueueMissingAssets(keys);
+    }
     classicPrewarmTimer = window.setTimeout(() => {
-      if (cachedClassic && selectedStyle !== "classic") renderClassicLocal(true);
+      if (cachedData?.classic_report && optSupport() && !Array.isArray(classicSupportPanels)) {
+        ensureClassicSupportPanels();
+      }
     }, 900);
   }
 
   function applyStyleModeUI() {
     const isClassic = selectedStyle === "classic";
+    const useFastClassic = Boolean(cachedData?.classic_report && typeof window.ClassicPoster?.draw === "function");
     const wrap = $("poster-canvas-wrap");
     const rv = $("report-viewer");
     const honorBar = $("studio-honor-bar");
     const honorDrawer = $("studio-honor-drawer");
     const dlBtn = $("studio-download");
     const titleEl = $("studio-active-title");
-    if (wrap) wrap.hidden = isClassic;
-    if (rv && !isClassic) rv.hidden = true;
+    if (wrap) wrap.hidden = isClassic && !useFastClassic;
+    if (rv && (!isClassic || useFastClassic)) rv.hidden = true;
     if (honorBar) honorBar.hidden = isClassic;
     if (honorDrawer && isClassic) honorDrawer.hidden = true;
-    if (dlBtn) dlBtn.hidden = isClassic;
+    if (dlBtn) dlBtn.hidden = isClassic && !useFastClassic;
     if (isClassic && titleEl) titleEl.textContent = "FGO 抓包统计图（经典原版）";
   }
 
@@ -784,6 +863,54 @@
     syncStyleButtons();
     applyStyleModeUI();
     if (selectedStyle === "classic") {
+      if (cachedData?.classic_report && typeof window.ClassicPoster?.draw === "function") {
+        const baseReport = cachedData.classic_report;
+        const useSupport = optSupport();
+        const nextReport = { ...baseReport };
+        if (baseReport.account?.value) {
+          nextReport.account = {
+            ...baseReport.account,
+            value: {
+              ...baseReport.account.value,
+              friend_code: optFriend() && cachedFriendCode ? cachedFriendCode : null,
+              master_name: optName() ? baseReport.account.value.master_name : "已隐藏",
+            },
+          };
+        }
+        if (!useSupport) {
+          nextReport.supports = null;
+          nextReport.grand_supports = null;
+        } else if (!Array.isArray(classicSupportPanels)) {
+          ensureClassicSupportPanels();
+        }
+        const missing = new Set();
+        const canvas = window.ClassicPoster.draw(nextReport, {
+          showSupport: useSupport,
+          getImage: fn => {
+            const bare = fn && fn.endsWith(".png") ? fn.slice(0, -4) : fn;
+            return getAssetImage(bare, missing);
+          },
+          supportState: {
+            panels: Array.isArray(classicSupportPanels) ? classicSupportPanels : [],
+            loading: Boolean(useSupport && classicSupportLoading),
+            progressText: "正在本机绘制原生助战面板…",
+          },
+        });
+        currentCanvas = canvas;
+        if (missing.size) enqueueMissingAssets(missing);
+        const wrap = $("poster-canvas-wrap");
+        if (wrap) wrap.replaceChildren(canvas);
+        const dl = $("studio-download");
+        if (dl) dl.disabled = false;
+        if (useSupport && classicSupportLoading) {
+          setStatus("正在本机绘制原生助战面板…", true);
+        } else if (assetQueue.length > 0 || assetWorkers > 0) {
+          setStatus("正在补齐经典图素材…", true);
+        } else {
+          setStatus("", false);
+        }
+        return;
+      }
       const rv = $("report-viewer");
       const frame = $("report-frame");
       const optKey = currentClassicOptKey();
@@ -903,6 +1030,7 @@
         await Promise.allSettled([fontChestTask, preloadScenes(cachedData.region, selectedStyle)]);
         if (!ctrl.signal.aborted) {
           drawPosterNow();
+          scheduleClassicPrewarm();
         }
         return;
       }
@@ -987,7 +1115,8 @@
     $("studio-download")?.addEventListener("click", savePng);
     // 统一“生成统计图”按钮：非经典风格直接在下方刷新画布，经典风格放行给 app.js 生成并在同框显示
     $("build-report")?.addEventListener("click", event => {
-      if (selectedStyle !== "classic") {
+      const useFastClassic = Boolean(cachedData?.classic_report && typeof window.ClassicPoster?.draw === "function");
+      if (selectedStyle !== "classic" || useFastClassic) {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (cachedData) drawPosterNow();

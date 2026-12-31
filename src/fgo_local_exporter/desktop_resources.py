@@ -17,8 +17,26 @@ from fgo_local_exporter.resource_catalog import (
     discover_catalog,
     validate_url,
 )
+from fgo_stat_core.infrastructure.public_download import set_image_source_mode
 
 __all__ = ["ResourceManager", "local_data_root"]
+
+
+class _CombinedStop:
+    def __init__(self, first: threading.Event, second: threading.Event):
+        self._first = first
+        self._second = second
+
+    def is_set(self) -> bool:
+        return self._first.is_set() or self._second.is_set()
+
+    def wait(self, sec: float) -> bool:
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            if self.is_set():
+                return True
+            time.sleep(min(0.05, max(0.0, end - time.monotonic())))
+        return self.is_set()
 
 _MANIFEST = Path(__file__).with_name("desktop_static") / "resources.json"
 _DOWNLOAD_CACHE_LIMIT = 256 * 1024 * 1024
@@ -47,15 +65,45 @@ class ResourceManager:
         )
         self.current_file = ""
         self.repaired = self.last_checked_at = 0
+        self.started_at = 0
         self.public_images = self.native_images = self.image_bytes = 0
         self.version = self.manifest["version"]
         self.current = None
         self.latest_version = self.result = ""
         self.previous_version = ""
         self._image_cache = self._native = None
-        self.client = PublicResourceClient()
+        self.source_mode = self._load_source_mode()
+        self.client = PublicResourceClient(source_mode=self.source_mode)
+        set_image_source_mode(self.source_mode)
         self.stop = threading.Event()
+        self._run_cancel = threading.Event()
         self._thread = None
+
+    def _load_source_mode(self) -> str:
+        marker = self.root / "source_mode.json"
+        try:
+            if marker.is_file() and not marker.is_symlink() and marker.stat().st_size <= 256:
+                val = json.loads(marker.read_bytes())
+                if isinstance(val, dict) and val.get("mode") in {"default", "cdn"}:
+                    return val["mode"]
+        except Exception:
+            pass
+        return "cdn"
+
+    def set_source_mode(self, mode: str) -> str:
+        normalized = "default" if mode == "default" else "cdn"
+        with self.lock:
+            self.source_mode = normalized
+            self.client.set_source_mode(normalized)
+            set_image_source_mode(normalized)
+        try:
+            self._write(
+                self.root / "source_mode.json",
+                json.dumps({"mode": normalized}).encode("utf-8"),
+            )
+        except Exception:
+            pass
+        return normalized
 
     def state(self):
         if self._image_cache is not None:
@@ -77,6 +125,8 @@ class ResourceManager:
                 "total_bytes": self.total_bytes,
                 "repaired": self.repaired,
                 "last_checked_at": self.last_checked_at,
+                "started_at": self.started_at,
+                "source_mode": self.source_mode,
                 "public_images": self.public_images,
                 "native_images": self.native_images,
                 "image_bytes": self.image_bytes,
@@ -252,26 +302,45 @@ class ResourceManager:
             self._write(target, raw)
         return cache
 
+    def restart_prepare(self, finished, *, update=True):
+        """取消当前缓慢的检查任务，并按新线路立即重新开始。"""
+        old_thread = None
+        with self.lock:
+            if self._thread and self._thread.is_alive():
+                self._run_cancel.set()
+                old_thread = self._thread
+        if old_thread is not None:
+            old_thread.join(timeout=3.0)
+        with self.lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._run_cancel = threading.Event()
+        self.prepare(finished, update=update)
+
     def prepare(self, finished, *, update=True):
         with self.lock:
             if self._thread and self._thread.is_alive():
                 raise ExportError("OPERATION_NOT_READY")
+            self._run_cancel = threading.Event()
+            run_stop = _CombinedStop(self.stop, self._run_cancel)
             self.phase, self.error, self.completed = "discovering" if update else "checking", "", 0
             self.checked_bytes = self.current_bytes = self.repaired = 0
             self.current_file = "正在查询公开资源版本" if update else "正在校验资源"
             self.previous_version, self.latest_version, self.result = self.version, "", ""
             self.last_checked_at = 0
+            self.started_at = int(time.time())
             self.total = sum(len(value["files"]) for value in self.manifest["groups"].values())
             self._thread = threading.Thread(
-                target=self._prepare, args=(finished, update), daemon=True
+                target=self._prepare, args=(finished, update, run_stop), daemon=True
             )
             self._thread.start()
 
-    def _prepare(self, finished, update):
+    def _prepare(self, finished, update, run_stop=None):
+        stop = run_stop or self.stop
         stage = None
         try:
             seed = self.current
-            catalog = discover_catalog(self.client, self.stop) if update else None
+            catalog = discover_catalog(self.client, stop) if update else None
             manifest = catalog.manifest if catalog else json.loads(json.dumps(self.manifest))
             cache_key = (
                 hashlib.sha256(
@@ -313,7 +382,7 @@ class ResourceManager:
                     raise ExportError("RESOURCE_PATH_INVALID")
                 group_dirs[group] = directory
                 for spec in metadata["files"]:
-                    if self.stop.is_set():
+                    if stop.is_set():
                         raise ExportError("CANCELLED")
                     with self.lock:
                         self.phase, self.current_file, self.current_bytes = (
@@ -381,7 +450,7 @@ class ResourceManager:
                             time.sleep(min(0.05, max(0.0, end - time.monotonic())))
                         return self.is_set()
 
-                batch_stop = _BatchStop(self.stop, cancel_batch)
+                batch_stop = _BatchStop(stop, cancel_batch)
 
                 def download_one(item):
                     group, directory, spec, trusted_hash = item
@@ -458,8 +527,8 @@ class ResourceManager:
             except (CaptureError, AttributeError, IndexError):
                 raise ExportError("RESOURCE_FORMAT_UNSUPPORTED") from None
             if catalog:
-                catalog.verify_current(self.client, self.stop)
-            if self.stop.is_set():
+                catalog.verify_current(self.client, stop)
+            if stop.is_set():
                 raise ExportError("CANCELLED")
             same = (
                 manifest["version"] == self.version

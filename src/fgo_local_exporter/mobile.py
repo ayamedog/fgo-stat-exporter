@@ -97,6 +97,10 @@ class MobileRuntime:
                 port = probe.getsockname()[1]
             self._config = replace(self._config, origin=f"http://127.0.0.1:{port}")
             app = create_app(self._config, importer=bounded_import, mobile=True)
+            app.extensions["resource_manager_getter"] = lambda: self._resources
+            app.extensions["resource_retry"] = lambda: self._resources.restart_prepare(
+                self._attach_resources
+            )
             self._store = app.extensions["local_store"]
             try:
                 self._server = make_server(

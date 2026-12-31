@@ -28,6 +28,7 @@ _FILES = {
 _CAREER_FILES = {
     "peers.js": "text/javascript; charset=utf-8",
     "poster.js": "text/javascript; charset=utf-8",
+    "classic-canvas.js": "text/javascript; charset=utf-8",
     "treasure.js": "text/javascript; charset=utf-8",
     "inline-poster.js": "text/javascript; charset=utf-8",
     "draws-stats.js": "text/javascript; charset=utf-8",
@@ -425,6 +426,14 @@ def create_app(
     def career_grand_panel():
         return Response(g.visitor.career_grand_panel(), content_type="image/png")
 
+    @app.get("/api/career/classic-supports")
+    def career_classic_supports():
+        return reply({"panels": g.visitor.career_classic_support_list()})
+
+    @app.get("/api/career/classic-support/<int:idx>.png")
+    def career_classic_support_png(idx):
+        return Response(g.visitor.career_classic_support_png(idx), content_type="image/png")
+
     @app.get("/api/gachas/draws")
     def gacha_draws():
         if request.args:
@@ -483,5 +492,41 @@ def create_app(
         if raw is None:
             return reply({"error": "NOT_FOUND"}, 404)
         return Response(raw, content_type="image/png")
+
+    @app.get("/api/resource-source")
+    def get_resource_source():
+        getter = app.extensions.get("resource_manager_getter")
+        manager = getter() if callable(getter) else None
+        mode = manager.source_mode if manager is not None else "cdn"
+        return reply({"mode": mode})
+
+    @app.post("/api/resource-source")
+    def set_resource_source():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("mode") not in {"default", "cdn"}:
+            return reply({"error": "REQUEST_INVALID"}, 400)
+        mode = data["mode"]
+        retry = bool(data.get("retry"))
+        getter = app.extensions.get("resource_manager_getter")
+        manager = getter() if callable(getter) else None
+        if manager is not None:
+            manager.set_source_mode(mode)
+            if retry:
+                retrier = app.extensions.get("resource_retry")
+                if callable(retrier):
+                    retrier()
+        return reply({"mode": mode, "retrying": retry})
+
+    from fgo_local_exporter.client_update import ClientUpdateChecker
+
+    update_checker = ClientUpdateChecker()
+    app.extensions["client_update_checker"] = update_checker
+
+    @app.get("/api/client-update")
+    def get_client_update():
+        getter = app.extensions.get("resource_manager_getter")
+        manager = getter() if callable(getter) else None
+        hint = getattr(getattr(manager, "client", None), "latest_client_release", None)
+        return reply(update_checker.snapshot(hint_release=hint, trigger=True))
 
     return app

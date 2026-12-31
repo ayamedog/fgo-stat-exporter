@@ -271,7 +271,11 @@
     if (isUpdating) {
       const lbl = $("desktop-progress-label")?.textContent?.trim() || "正在更新统计资源";
       const num = $("desktop-progress-number")?.textContent?.trim() || "";
-      $("mobile-res-strip-text").textContent = num ? `${lbl} (${num})` : lbl;
+      if (window.__fgoResourceSlowDefault) {
+        $("mobile-res-strip-text").textContent = window.__fgoResourceSlowStripText || "当前线路较慢 · 点此一键切换线路 ›";
+      } else {
+        $("mobile-res-strip-text").textContent = num ? `${lbl} (${num})` : lbl;
+      }
       const pct = prog && prog.max > 0 ? Math.min(100, Math.round((prog.value / prog.max) * 100)) : 0;
       $("mobile-res-strip-pct").textContent = pct > 0 ? `${pct}%` : "详情 ›";
       $("mobile-res-strip-bar").style.width = `${pct}%`;

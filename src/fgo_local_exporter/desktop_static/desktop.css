@@ -23,3 +23,20 @@
 .desktop-directory{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;margin:14px 0;font-size:16px}
 .desktop-directory input{width:100%;box-sizing:border-box;min-width:0;font:inherit;color:#355d70;background:#f7fbfd;border:1px solid #c4dce5;border-radius:4px;padding:10px}
 #download-json{white-space:normal;text-align:center}
+.resource-source-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.resource-source-label{font-size:14px;font-weight:700;color:#355d70}
+.resource-source-pills{display:inline-flex;background:#edf5f9;border:1px solid #c4dce5;border-radius:8px;padding:3px;gap:4px}
+.source-pill{border:0;background:transparent;color:#4a6f82;font-size:13.5px;font-weight:600;padding:5px 12px;border-radius:6px;cursor:pointer;transition:all .15s ease}
+.source-pill.active{background:#2c7fb0;color:#fff;box-shadow:0 2px 6px rgba(44,127,176,.22)}
+.source-pill:disabled{opacity:.6;cursor:default}
+.resource-slow-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;padding:10px 14px;background:#fff8eb;border:1px solid #edd09a;border-radius:8px;color:#7a4f11;font-size:14px;line-height:1.5}
+.resource-slow-banner .button{font-size:13px;padding:7px 12px;min-height:34px;white-space:nowrap}
+
+.client-update-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border-radius:10px;background:linear-gradient(135deg,#fff8e3,#eef8fd);border:1px solid #d9c589;box-shadow:0 2px 8px rgba(32,70,95,.07)}
+.client-update-copy{flex:1 1 260px;min-width:0}
+.client-update-copy strong{display:block;font-size:14px;color:#20465f}
+.client-update-copy p{margin:4px 0 0;font-size:12px;color:#58758a;line-height:1.45}
+.client-update-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.client-update-actions .button{font-size:13px;padding:6px 12px;min-height:34px;white-space:nowrap}
+.client-update-close{background:none;border:0;color:#6f8b9e;font-size:12px;cursor:pointer;padding:6px 8px}
+.client-update-close:hover{color:#20465f;text-decoration:underline}

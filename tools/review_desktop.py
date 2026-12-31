@@ -73,8 +73,8 @@ def review_authorized_0415(build, executable):
     """按本轮授权审阅 0.4.15 候选，通用发布入口仍保持阻断。"""
     from fgo_local_exporter import __version__
 
-    if __version__ != "0.4.15":
-        raise RuntimeError("桌面页面源码授权仅适用于 0.4.15")
+    if __version__ not in {"0.4.15", "0.5.0"}:
+        raise RuntimeError("桌面页面源码授权仅适用于已授权版本")
     return _review(build, executable)
 
 

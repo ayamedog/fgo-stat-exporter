@@ -59,6 +59,7 @@ def test_download_is_bounded_and_does_not_follow_redirects(
     else:
         assert asyncio.run(task) == body
     assert {request.url.host for request in requests} <= {
+        "yx5679.com",
         "static.atlasacademy.io",
         "static.atlas.chaldea.center",
         "other.invalid",
@@ -70,6 +71,7 @@ def test_download_is_bounded_and_does_not_follow_redirects(
 def test_domestic_fallback_reuses_connection_without_cookies(monkeypatch):
     import fgo_stat_core.infrastructure.public_download as module
 
+    monkeypatch.setattr(module, "_IMAGE_SOURCE_MODE", "default")
     original = httpx.AsyncClient
     requests, clients = [], []
     payload = b"\x89PNG\r\n\x1a\nsynthetic-image"
@@ -193,10 +195,13 @@ def test_image_progress_counts_existing_and_downloaded_images(monkeypatch, tmp_p
 
 
 def test_each_image_can_switch_source_without_waiting_for_another_image(monkeypatch):
+    import fgo_stat_core.infrastructure.public_download as module
+
+    monkeypatch.setattr(module, "_IMAGE_SOURCE_MODE", "default")
     events = []
     image = b"\x89PNG\r\n\x1a\nartificial"
 
-    async def read(_self, url):
+    async def read(_self, url, **_kwargs):
         events.append(url)
         if url.endswith("/slow.png"):
             await asyncio.sleep(10)
@@ -344,3 +349,37 @@ def test_report_still_contains_statistics_when_public_images_are_unavailable(
     assert "人工助战" in document.html and "80" in document.html
     assert document.data["supports"]["value"][0]["slots"][0]["level"] == 80
     assert 'src="assets/' not in document.html and 'src="http' not in document.html
+
+
+def test_cdn_mode_downloads_webp_and_decodes_to_png(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    import fgo_stat_core.infrastructure.public_download as module
+
+    original = httpx.AsyncClient
+    hosts = []
+    img = Image.new("RGBA", (16, 16), (255, 100, 150, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP")
+    webp_payload = buf.getvalue()
+
+    def handle(request):
+        hosts.append((request.url.host, request.url.path))
+        return httpx.Response(200, content=webp_payload)
+
+    def client(**options):
+        return original(transport=httpx.MockTransport(handle), **options)
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", client)
+    module.set_image_source_mode("cdn")
+    try:
+        raw = asyncio.run(
+            PublicImageDownloader().fetch("https://static.atlasacademy.io/CN/Items/a.png")
+        )
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+        assert hosts == [("yx5679.com", "/fgo-stats/atlas/CN/Items/a.webp")]
+    finally:
+        module.set_image_source_mode("default")
+

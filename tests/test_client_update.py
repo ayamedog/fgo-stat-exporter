@@ -1,0 +1,141 @@
+"""客户端自动版本提示（仅跳夸克网盘）与默认 CDN 不可变哈希字典索引测试。"""
+
+from __future__ import annotations
+
+import json
+
+from fgo_local_exporter import __version__
+from fgo_local_exporter.client_update import (
+    DEFAULT_QUARK_URL,
+    is_newer_version,
+    parse_version,
+    sanitize_client_release,
+)
+from fgo_local_exporter.resource_catalog import PublicResourceClient, validate_url
+
+
+def test_version_comparison_and_quark_only_sanitization():
+    assert __version__ == "0.5.0"
+    assert parse_version("0.5") == (0, 5, 0)
+    assert parse_version("v0.5.1") == (0, 5, 1)
+    assert is_newer_version("0.4.21", "0.5.0") is True
+    assert is_newer_version("0.5.0", "0.5.0") is False
+    assert is_newer_version("0.5.0", "0.5.1") is True
+    assert is_newer_version("0.5.0", "0.4.99") is False
+
+    # 拒绝非夸克域名（如 GitHub 或恶意地址），强制回落到默认夸克地址
+    safe = sanitize_client_release(
+        {
+            "latest_version": "0.5.1",
+            "release_notes": "修复若干问题",
+            "quark_url": "https://github.com/ayamedog/fgo-stat-exporter/releases",
+            "quark_code": "PYGB",
+        },
+        current_version="0.5.0",
+    )
+    assert safe["has_update"] is True
+    assert safe["latest_version"] == "0.5.1"
+    assert safe["quark_url"] == DEFAULT_QUARK_URL
+    assert "github" not in str(safe)
+
+    # 合法夸克链接原样放行
+    ok = sanitize_client_release(
+        {
+            "latest_version": "0.6.0",
+            "release_notes": "大版本升级",
+            "quark_url": "https://pan.quark.cn/s/e3713a5de104?pwd=PYGB",
+            "quark_code": "PYGB",
+        },
+        current_version="0.5.0",
+    )
+    assert ok["has_update"] is True
+    assert ok["quark_url"] == "https://pan.quark.cn/s/e3713a5de104?pwd=PYGB"
+
+
+def test_default_cdn_immutable_blob_routing(monkeypatch):
+    client = PublicResourceClient()
+    assert client._source_mode == "cdn"
+
+    latest_payload = json.dumps(
+        {
+            "schema": "fgo_master_latest.v1",
+            "updated_at": 1798714800,
+            "cdn_base": "https://yx5679.com/fgo-stats/master/blobs/",
+            "files": {
+                "data/version.json": {
+                    "blob": "data-version.0123456789abcdef.json",
+                    "sha256": "0" * 64,
+                    "bytes": 100,
+                },
+                "atlas/repo/CN/master/mstGacha.json": {
+                    "blob": "cn-mstGacha.fedcba9876543210.json",
+                    "sha256": "f" * 64,
+                    "bytes": 200,
+                },
+            },
+            "client": {
+                "latest_version": "0.5.1",
+                "release_notes": "测试更新",
+                "quark_url": DEFAULT_QUARK_URL,
+                "quark_code": "PYGB",
+            },
+        }
+    ).encode("utf-8")
+
+    monkeypatch.setattr(client, "_build_openers", lambda: [])
+    monkeypatch.setattr(client, "_try_candidate", lambda url, *_a, **_k: latest_payload)
+
+    mapping = client.refresh_cdn_index(force=True)
+    assert mapping["data/version.json"] == "https://yx5679.com/fgo-stats/master/blobs/data-version.0123456789abcdef.json"
+    assert client.latest_client_release["latest_version"] == "0.5.1"
+
+    # 验证不可变 blob URL 排在首位，且能通过 URL 白名单校验
+    cands = client._ordered_candidates("https://api.atlasacademy.io/repo/CN/master/mstGacha.json")
+    assert cands[0] == "https://yx5679.com/fgo-stats/master/blobs/cn-mstGacha.fedcba9876543210.json"
+    validate_url(cands[0])
+    validate_url("https://stats.fate-go.top/master-latest.json")
+
+    # 切回原上游模式后不再走 CDN
+    client.set_source_mode("default")
+    cands_def = client._ordered_candidates("https://api.atlasacademy.io/repo/CN/master/mstGacha.json")
+    assert all("yx5679.com" not in u for u in cands_def)
+
+
+def test_ui_assets_do_not_expose_cdn_domain():
+    from pathlib import Path
+
+    pkg_root = Path(__file__).resolve().parents[1] / "src" / "fgo_local_exporter"
+    for sub in ("ui", "desktop_static", "mobile_static"):
+        for path in (pkg_root / sub).rglob("*"):
+            if path.is_file() and path.suffix in {".js", ".html", ".css"}:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+                assert "yx5679" not in content.lower(), f"界面文件不应暴露 CDN 域名: {path.name}"
+
+
+def test_desktop_window_disables_dwm_shadow_and_matches_page_bg(monkeypatch, tmp_path):
+    import sys
+    import webview
+    from fgo_local_exporter.desktop import main
+
+    class EmptySettings:
+        def read(self):
+            return None
+
+    captured = {}
+
+    def fake_create_window(title, url, *, js_api, **kwargs):
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(sys, "argv", ["FGOStatDesktop.exe"])
+    monkeypatch.setattr("fgo_local_exporter.desktop.StorageSettings", EmptySettings)
+    monkeypatch.setattr(
+        "fgo_local_exporter.game_profile.default_profile_path",
+        lambda: tmp_path / "game-protocol.json",
+    )
+    monkeypatch.setattr("fgo_local_exporter.desktop_storage.tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(webview, "create_window", fake_create_window)
+    monkeypatch.setattr(webview, "start", lambda **_kw: None)
+    main()
+    assert captured["kwargs"].get("shadow") is False
+    assert captured["kwargs"].get("background_color") == "#e4f3f7"

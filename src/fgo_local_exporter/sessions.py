@@ -120,6 +120,7 @@ class LocalSession(LoginSession):
         self.career_payload = None
         self.career_specs = {}
         self.career_grand_png = b""
+        self.career_classic_supports = None
         self.career_revision = ""
         self.draws_payload = None
         self.draws_revision = ""
@@ -146,6 +147,7 @@ class LocalSession(LoginSession):
             self.career_payload = None
             self.career_specs = {}
             self.career_grand_png = b""
+            self.career_classic_supports = None
             self.career_revision = ""
             self.draws_payload = None
             self.draws_revision = ""
@@ -265,6 +267,44 @@ class LocalSession(LoginSession):
             if not self.export or self.phase != "complete" or not self.career_grand_png:
                 raise ExportError("REPORT_IMAGE_MISSING")
             return self.career_grand_png
+
+    def career_classic_support_list(self):
+        builder = self.store.builder
+        if builder is None:
+            raise ExportError("REPORT_NOT_CONFIGURED")
+        revision = builder.revision()
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete":
+                raise ExportError("STATISTICS_NOT_READY")
+            if self.career_classic_supports is not None and self.career_revision == revision:
+                return [
+                    {"title": title, "url": f"/api/career/classic-support/{i}.png"}
+                    for i, (title, _raw) in enumerate(self.career_classic_supports)
+                ]
+            raw, gen = self.export, self.generation
+        panels = builder.classic_support_panels(raw)
+        with self.lock:
+            self.state()
+            if gen != self.generation or not self.export:
+                raise ExportError("STATISTICS_NOT_READY")
+            self.career_classic_supports = panels
+            return [
+                {"title": title, "url": f"/api/career/classic-support/{i}.png"}
+                for i, (title, _raw) in enumerate(panels)
+            ]
+
+    def career_classic_support_png(self, index: int):
+        with self.lock:
+            self.state()
+            if (
+                not self.export
+                or self.phase != "complete"
+                or self.career_classic_supports is None
+                or not 0 <= index < len(self.career_classic_supports)
+            ):
+                raise ExportError("REPORT_IMAGE_MISSING")
+            return self.career_classic_supports[index][1]
 
     def gacha_draws(self):
         builder = self.store.builder
