@@ -17,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from fgo_local_exporter.errors import ExportError
+from fgo_stat_core.infrastructure import mirror_config
 
 _ORIG_BUILD_OPENER = urllib.request.build_opener
 
@@ -25,11 +26,6 @@ __all__ = ["PublicResourceClient", "ResourceCatalog", "discover_catalog", "valid
 _DATA = "https://raw.githubusercontent.com/chaldea-center/chaldea-data/main/dist/"
 _DATA_CN = "https://data-cn.chaldea.center/"
 _DATA_MIRROR = "https://data.chaldea.center/"
-_MASTER_LATEST_URL = "https://stats.fate-go.top/master-latest.json"
-PICKUP_BASE = "https://yx5679.com/fgo-stats/test-pickups/"
-_CDN_BLOBS = "https://yx5679.com/fgo-stats/master/blobs/"
-_CDN_DATA = "https://yx5679.com/fgo-stats/master/data/"
-_CDN_ATLAS = "https://yx5679.com/fgo-stats/master/atlas/"
 _ATLAS_ORIGIN = "https://api.atlasacademy.io/"
 _ATLAS_CN_ORIGIN = "https://api.atlas.chaldea.center/"
 _INFO = _ATLAS_ORIGIN + "export/CN/info.json"
@@ -63,8 +59,28 @@ _PARTS = ("servants", "craftEssences", "wars", "wiki.servants", "mappingData")
 _FILE_LIMIT = 16 * 1024 * 1024
 
 
+def _is_mirror_url(url: str) -> bool:
+    routes = mirror_config.CURRENT
+    if routes is None:
+        return False
+    return (
+        url == routes.manifest_url
+        or bool(re.fullmatch(
+            re.escape(routes.cdn_base)
+            + r"master/(?:data/[A-Za-z0-9_.-]+\.json|blobs/[A-Za-z0-9_.-]+\.[0-9a-f]{16}\.json)",
+            url,
+        ))
+        or bool(re.fullmatch(
+            re.escape(routes.pickup_base)
+            + r"(?:master-latest|live-extra|[0-9a-f]{20}/gacha-pickups-(?:cn|jp))\.json",
+            url,
+        ))
+        or url in {routes.cdn_base + "master/atlas/" + path for path in _ATLAS_PATHS}
+    )
+
+
 def validate_url(url):
-    """地址由客户端固定代码拼接；拒绝其他仓库、查询参数和跳转。"""
+    """仅允许固定上游和本地配置列出的资源路径。"""
     if not isinstance(url, str):
         raise ExportError("RESOURCE_MANIFEST_INVALID")
     parsed = urlsplit(url)
@@ -82,21 +98,10 @@ def validate_url(url):
             parsed.netloc in {"data-cn.chaldea.center", "data.chaldea.center"}
             and re.fullmatch(r"/[A-Za-z0-9_.-]+\.json", parsed.path)
         )
-        or (
-            parsed.netloc == "yx5679.com"
-            and re.fullmatch(
-                r"/fgo-stats/master/(?:data/[A-Za-z0-9_.-]+\.json|blobs/[A-Za-z0-9_.-]+\.[0-9a-f]{16}\.json)",
-                parsed.path,
-            )
-        )
-        or re.fullmatch(
-            re.escape(PICKUP_BASE) + r"(?:master-latest\.json|live-extra\.json|[0-9a-f]{20}/gacha-pickups-(?:cn|jp)\.json)",
-            url,
-        )
-        or url == _MASTER_LATEST_URL
+        or _is_mirror_url(url)
     ) or url in {
         origin + path
-        for origin in (_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN, _CDN_ATLAS)
+        for origin in (_ATLAS_ORIGIN, _ATLAS_CN_ORIGIN)
         for path in _ATLAS_PATHS
     }
     if not allowed:
@@ -104,13 +109,16 @@ def validate_url(url):
 
 
 def _redirect_allowed(source, target):
-    if source.startswith(PICKUP_BASE):
+    routes = mirror_config.CURRENT
+    if routes and source.startswith(routes.pickup_base):
         return False
     parsed = urlsplit(target)
     if parsed.scheme != "https":
         return False
     origin = urlsplit(source).netloc
-    if origin in {urlsplit(_MASTER_LATEST_URL).netloc, urlsplit(_CDN_BLOBS).netloc}:
+    if routes and origin in {
+        urlsplit(routes.manifest_url).netloc, urlsplit(routes.cdn_base).netloc
+    }:
         return parsed.netloc == origin
     try:
         validate_url(target)
@@ -167,7 +175,7 @@ _RACE_DELAY = 1.5
 class PublicResourceClient:
     def __init__(self, source_mode: str = "cdn"):
         self._pref_lock = threading.Lock()
-        self._source_mode = "default" if source_mode == "default" else "cdn"
+        self._source_mode = mirror_config.mode(source_mode)
         self._preferred_data: str | None = None
         self._preferred_atlas: str | None = None
         self._cdn_blob_map: dict[str, str] = {}
@@ -178,7 +186,7 @@ class PublicResourceClient:
         self._pools: dict[str, httpx.Client] = {}
 
     def set_source_mode(self, mode: str) -> None:
-        normalized = "default" if mode == "default" else "cdn"
+        normalized = mirror_config.mode(mode)
         with self._pref_lock:
             self._source_mode = normalized
             self._preferred_data = None
@@ -187,8 +195,9 @@ class PublicResourceClient:
 
     def refresh_cdn_index(self, *, stop=None, force: bool = False) -> dict[str, str]:
         """从 /master-latest.json（no-store，~2KB）读取最新不可变哈希文件映射，彻底消除 CDN 旧缓存。"""
+        routes = mirror_config.CURRENT
         with self._pref_lock:
-            if self._source_mode != "cdn":
+            if routes is None or self._source_mode != "cdn":
                 return {}
             if not force and self._cdn_blob_map and time.monotonic() - self._cdn_index_at < 30.0:
                 return dict(self._cdn_blob_map)
@@ -198,13 +207,13 @@ class PublicResourceClient:
             self._cdn_index_at = time.monotonic()
         try:
             openers = self._build_openers()
-            raw = self._try_candidate(_MASTER_LATEST_URL, openers, 256 * 1024, stop=stop)
+            raw = self._try_candidate(routes.manifest_url, openers, 256 * 1024, stop=stop)
             doc = _json(raw)
             if not isinstance(doc, dict) or doc.get("schema") != "fgo_master_latest.v1":
                 return {}
             cdn_base = doc.get("cdn_base")
             files = doc.get("files")
-            if cdn_base != _CDN_BLOBS or not isinstance(files, dict):
+            if cdn_base != routes.blobs or not isinstance(files, dict):
                 return {}
             mapping: dict[str, str] = {}
             content = {}
@@ -221,8 +230,8 @@ class PublicResourceClient:
                     continue
                 if not blob.endswith("." + digest[:16] + ".json"):
                     continue
-                mapping[logical_key] = _CDN_BLOBS + blob
-                content[_CDN_BLOBS + blob] = size, digest
+                mapping[logical_key] = routes.blobs + blob
+                content[routes.blobs + blob] = size, digest
             client_info = doc.get("client")
             with self._pref_lock:
                 self._cdn_blob_map = mapping
@@ -286,7 +295,10 @@ class PublicResourceClient:
             "User-Agent": "FGOStatExporter/0.4",
             "Accept-Encoding": "gzip, deflate",
         }
-        if url in (PICKUP_BASE + "master-latest.json", PICKUP_BASE + "live-extra.json"):
+        routes = mirror_config.CURRENT
+        if routes and url in (
+            routes.pickup_base + "master-latest.json", routes.pickup_base + "live-extra.json"
+        ):
             headers["Cache-Control"] = "no-cache"
         try:
             for _redirect in range(4):
@@ -351,7 +363,7 @@ class PublicResourceClient:
             pref_data = self._preferred_data
             pref_atlas = self._preferred_atlas
             blob_map = self._cdn_blob_map
-        if mode == "cdn":
+        if mode == "cdn" and mirror_config.CURRENT:
             logical_key = None
             if url == _EXTRA:
                 logical_key = "data/mstGachaCNExtra.json"
@@ -368,7 +380,7 @@ class PublicResourceClient:
             if logical_key:
                 cdn_url = blob_map.get(logical_key)
                 return (cdn_url, *candidates) if cdn_url else candidates
-            if url == _MASTER_LATEST_URL or url.startswith((_CDN_BLOBS, _CDN_DATA, _CDN_ATLAS, PICKUP_BASE)):
+            if _is_mirror_url(url):
                 return (url,)
             return ()
         if len(candidates) <= 1:
@@ -723,7 +735,10 @@ class PublicResourceClient:
 
     def get_pickup(self, name, limit, *, stop):
         # 项目专有数据不存在等价上游。两个线路都只读本站固定路径。
-        return self.get(PICKUP_BASE + name, limit, stop=stop)
+        routes = mirror_config.CURRENT
+        if not routes:
+            raise ExportError("RESOURCE_MANIFEST_INVALID")
+        return self.get(routes.pickup_base + name, limit, stop=stop)
 
     def get(self, url, limit, *, progress=None, stop=None):
         validate_url(url)
@@ -735,7 +750,8 @@ class PublicResourceClient:
             self.refresh_cdn_index(stop=stop)
         candidates = self._ordered_candidates(url)
         # 公开字典先单独尝试本站。上游竞速只能在本站明确失败或清单无此文件之后开始。
-        if len(candidates) > 1 and candidates[0].startswith(_CDN_BLOBS):
+        routes = mirror_config.CURRENT
+        if routes and len(candidates) > 1 and candidates[0].startswith(routes.blobs):
             try:
                 with self._pref_lock:
                     expected = self._cdn_content.get(candidates[0])
@@ -1057,7 +1073,8 @@ def discover_catalog(client, stop):
         f"{info['hash']}-{jp_info['hash']}-{extra_digest[:8]}"
     )
     supplied = {("data", "version.json"): raw, ("atlas-cn", "mstGachaCNExtra.json"): extra}
-    if hasattr(client, "get_live_extra"):
+    routes = mirror_config.CURRENT
+    if routes and hasattr(client, "get_live_extra"):
         supplement = client.get_live_extra(revision, stop)
         _check_live(supplement, revision)
         digest = hashlib.sha256(supplement).hexdigest()
@@ -1065,7 +1082,7 @@ def discover_catalog(client, stop):
         specs.append(
             {
                 "filename": "live-extra.json",
-                "url": PICKUP_BASE + "live-extra.json",
+                "url": routes.pickup_base + "live-extra.json",
                 "bytes": len(supplement),
                 "sha256": digest,
             }

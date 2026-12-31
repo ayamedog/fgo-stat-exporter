@@ -17,6 +17,7 @@ REQUIRED_MODULES = (
     "fgo_local_exporter/protocol.pyc",
     "fgo_local_exporter/pickup_updates.pyc",
     "fgo_local_exporter/resource_catalog.pyc",
+    "fgo_stat_core/infrastructure/mirror_config.pyc",
     "fgo_stat_core/features/capture_import/fields.pyc",
     "fgo_stat_core/features/report/calculator.pyc",
     "fgo_stat_core/features/report/career.pyc",

@@ -43,6 +43,16 @@ Copy-Item game-protocol.example.json game-protocol.json
 
 Windows 和 Android 构建只内置五字段白名单中的应用级固定参数，不包含账号凭据、私人密钥或签名材料。Windows 构建缺少有效配置时会停止，避免发布无法扫码的 EXE。源码缺少配置仍可导入文件和生成图片，扫码按钮会说明缺失原因。
 
+## 可选的自建镜像
+
+直接运行源码会从公开源更新字典和图片，卡池归属使用内置表。要启用 CDN 线路切换、补图、独立卡池更新和版本提醒，复制 [mirrors.example.json](mirrors.example.json) 到 `src/fgo_stat_core/infrastructure/mirrors.local.json`，填写自己提供的三个 HTTPS 地址。
+
+- `manifest_url` 指向字典和客户端版本清单（`fgo_master_latest.v1`）。
+- `cdn_base` 是 `master/blobs/` 和 `atlas/` 的上级目录。
+- `pickup_base` 提供 `master-latest.json`（`fgo_pickups.v1`）、双区索引、`live-extra.json` 和补图。两个目录地址都以 `/` 结尾。
+
+源码调试和 Windows、Android 构建自动读取这份文件。Git 会忽略它，构建时地址会随程序分发，请勿填写密钥。
+
 ## 资源与数据目录
 
 设置数据目录后，启动时自动检查资源更新，也可点击“检查资源更新”手动检查。界面会显示字典版本、文件数量、图片缓存数量、保存位置和更新进度。

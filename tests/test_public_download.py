@@ -8,6 +8,8 @@ import pytest
 from fgo_stat_core.contracts.models import CaptureError
 from fgo_stat_core.infrastructure.public_download import PublicImageDownloader
 
+pytestmark = pytest.mark.usefixtures("mirror_services")
+
 
 @pytest.mark.parametrize(
     "url",
@@ -60,8 +62,8 @@ def test_download_is_bounded_and_does_not_follow_redirects(
             asyncio.run(task)
     else:
         assert asyncio.run(task) == body
-    assert requests[0].url.host == "yx5679.com"
-    expected_hosts = {"yx5679.com"}
+    assert requests[0].url.host == "cdn.example.invalid"
+    expected_hosts = {"cdn.example.invalid"}
     if expected == "REPORT_IMAGE_DOWNLOAD_FAILED":
         expected_hosts.update({"static.atlas.chaldea.center", "static.atlasacademy.io"})
     assert {request.url.host for request in requests} == expected_hosts
@@ -352,6 +354,67 @@ def test_report_still_contains_statistics_when_public_images_are_unavailable(
     assert 'src="assets/' not in document.html and 'src="http' not in document.html
 
 
+def test_all_archived_covers_have_matching_region_and_only_use_own_mirror(monkeypatch):
+    import fgo_stat_core.infrastructure.public_download as module
+    from fgo_stat_core.infrastructure.report_assets import AssetSpec
+
+    monkeypatch.setattr(module, "_IMAGE_SOURCE_MODE", "cdn")
+    pools, images, references, approved = module._banner_index()
+    calls = []
+
+    async def read(_self, url, **kwargs):
+        assert url.startswith(("https://cdn.example.invalid/assets/atlas/",
+                               "https://cdn.example.invalid/addons/banners/"))
+        assert kwargs["accept_webp"]
+        calls.append(url)
+        return b"mirror"
+
+    monkeypatch.setattr(module.PublicImageDownloader, "_read", read)
+
+    async def check():
+        source = PublicImageDownloader()
+        for (reg, gid), (iid, kind, url) in pools.items():
+            assert module.banner_info(reg, gid, iid + 1) == ("", "")
+            if kind == "reserved":
+                assert not url and reg == "CN" and gid == 5001083
+                continue
+            assert module.banner_info(reg, gid, iid) == (kind, url)
+            assert module.banner_info(reg, gid, None) == (kind, url)
+            AssetSpec(f"banner-{gid}.png", url)
+            if kind == "event":
+                assert url in approved
+            if iid:
+                assert images[reg, iid] == url
+                path = f"https://static.atlasacademy.io/{reg}/SummonBanners/img_summon_{iid}.png"
+                assert await source.fetch(path) == b"mirror"
+                if kind == "event":
+                    assert calls[-1] == url
+            else:
+                assert await source.fetch(url) == b"mirror"
+        assert {k for k in references if k[0] == "CN"} == {
+            ("CN", str(n)) for n in ("story", 24211, 27211, 29311, 35506, 450007, 500008, 50000226)
+        }
+        assert ("JP", "story") in references
+        assert len([k for k in references if k[0] == "JP" and k[1] != "story"]) == 44
+        for region in ("CN", "JP"):
+            for filename, url in module.reference_banners(region).items():
+                AssetSpec(filename, url)
+        assert len({images["CN", n] for n in range(80650,80659)}) == 1
+        assert len({images["CN", n] for n in range(80913,80920)}) == 1
+        assert images["CN",80650] != images["JP",80650]
+        assert images["CN",80650] != images["CN",80913]
+        assert pools["CN",5000783][0] == 80295
+        unknown = module.mirror_config.CURRENT.banners + "0" * 64 + ".webp"
+        with pytest.raises(CaptureError):
+            await source.fetch(unknown)
+        with pytest.raises(CaptureError):
+            AssetSpec("banner-123.png", unknown)
+        with pytest.raises(CaptureError):
+            AssetSpec("face-123.png", images["CN", 80295])
+
+    asyncio.run(check())
+
+
 def test_cdn_mode_downloads_webp_and_decodes_to_png(monkeypatch):
     import io
 
@@ -380,7 +443,7 @@ def test_cdn_mode_downloads_webp_and_decodes_to_png(monkeypatch):
             PublicImageDownloader().fetch("https://static.atlasacademy.io/CN/Items/a.png")
         )
         assert raw.startswith(b"\x89PNG\r\n\x1a\n")
-        assert hosts == [("yx5679.com", "/fgo-stats/atlas/CN/Items/a.webp")]
+        assert hosts == [("cdn.example.invalid", "/assets/atlas/CN/Items/a.webp")]
     finally:
         module.set_image_source_mode("default")
 

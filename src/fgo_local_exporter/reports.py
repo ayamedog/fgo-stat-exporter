@@ -17,6 +17,43 @@ from fgo_local_exporter.errors import ExportError
 __all__ = ["ReportBuilder", "ReportDocument", "shared_report_revision"]
 
 
+def _register_banners(data, classic, specs):
+    """登记的只是当前绘图资源。缺少原始图号的池按池号取图。"""
+    from fgo_stat_core.infrastructure.public_download import banner_info, reference_banners
+    from fgo_stat_core.infrastructure.report_assets import AssetSpec
+
+    region = data["region"]
+    prefix = "jp-" if region == "JP" else ""
+    labels = {}
+
+    def register(gid, iid):
+        kind, url = banner_info(region, gid, iid)
+        filename = f"banner-{prefix}image-{iid}.png" if iid else f"banner-{gid}.png"
+        if kind == "reserved":
+            specs.pop(filename, None)
+        elif url:
+            if iid:
+                url = f"https://static.atlasacademy.io/{region}/SummonBanners/img_summon_{iid}.png"
+            specs[filename] = AssetSpec(filename, url)
+            labels[filename] = kind
+        return kind
+
+    summon = data.get("summon") or {}
+    for group in ("top", "year_top", "recent_bags"):
+        for p in summon.get(group) or ():
+            register(p["id"], p.get("image_id"))
+    gachas = (classic.get("gachas") or {}).get("value") or {}
+    for group in ("selected_pool_year", "all_time"):
+        for p in (gachas.get(group) or ())[:3]:
+            kind = register(p["gacha_id"], p.get("banner_image_id"))
+            if kind:
+                p["banner_kind"] = kind
+    # 日程参考按公开活动名登记，不加入排行榜，不在启动时预下载。
+    for name, url in reference_banners(region).items():
+        specs[name] = AssetSpec(name, url)
+    return labels
+
+
 def shared_report_revision(source):
     root = source / "fgo_stat_core"
     if not root.is_dir():
@@ -144,11 +181,15 @@ class ReportBuilder:
                     local_icon = self.config.native_ui_dir / f"native/class3_{pillar.class_id}.png"
                     if local_icon.is_file() and not local_icon.is_symlink():
                         spec_map[key] = local_icon
+            data["classic_report"] = report.model_dump(mode="json")
+            labels = _register_banners(data, data["classic_report"], spec_map)
             data["assets"] = {
-                name: {"url": f"/api/career/asset/{name}"}
+                name: {
+                    "url": f"/api/career/asset/{name}",
+                    **({"banner_kind": labels[name]} if name in labels else {}),
+                }
                 for name in spec_map
             }
-            data["classic_report"] = report.model_dump(mode="json")
             grand_png = b""
             if (
                 self.config.native_ui_dir is not None
@@ -226,7 +267,7 @@ class ReportBuilder:
         path = self.config.asset_dir / spec.filename
         if path.is_symlink() or path.resolve().parent != self.config.asset_dir.resolve():
             raise ExportError("REPORT_RESOURCE_INVALID")
-        if not path.is_file():
+        if not path.is_file() or spec.filename.startswith("banner-"):
             async def prepare():
                 async with asyncio.timeout(15), PublicImageDownloader(timeout=12) as source:
                     await fetch_report_assets(
@@ -304,6 +345,7 @@ class ReportBuilder:
 
         from fgo_stat_core.features.capture_import.parser import parse_capture
         from fgo_stat_core.features.report.gacha_records import build_gacha_history
+        from fgo_stat_core.infrastructure.public_download import banner_info
 
         try:
             if self.revision() != self._revision:
@@ -401,6 +443,7 @@ class ReportBuilder:
                 "opened_at": r.opened_at,
                 "closed_at": r.closed_at,
                 "image_id": r.image_id,
+                "banner_kind": banner_info(history.region, r.gacha_id, r.image_id)[0],
                 **(
                     {"recorded_at": first_seen[r.gacha_id]}
                     if r.opened_at is None and r.gacha_id in first_seen else {}
@@ -470,15 +513,21 @@ class ReportBuilder:
         from fgo_stat_core.infrastructure.report_assets import AssetSpec, fetch_report_assets
 
         record = next((row for row in details.records if row.gacha_id == gacha_id), None)
-        if record is None or record.image_id is None:
+        from fgo_stat_core.infrastructure.public_download import banner_info
+
+        if record is None:
+            raise ExportError("DETAILS_IMAGE_UNAVAILABLE")
+        kind, cover = banner_info(details.region, gacha_id, record.image_id)
+        if kind == "reserved" or (not record.image_id and not cover):
             raise ExportError("DETAILS_IMAGE_UNAVAILABLE")
         prefix = "jp-" if details.region == "JP" else ""
-        name = f"banner-{prefix}image-{record.image_id}.png"
-        spec = AssetSpec(
-            name,
+        name = (f"banner-{prefix}image-{record.image_id}.png" if record.image_id
+                else f"banner-{gacha_id}.png")
+        url = cover if not record.image_id else (
             f"https://static.atlasacademy.io/{details.region}/SummonBanners/"
-            f"img_summon_{record.image_id}.png",
+            f"img_summon_{record.image_id}.png"
         )
+        spec = AssetSpec(name, url)
 
         async def prepare():
             async with asyncio.timeout(15), PublicImageDownloader(timeout=12) as source:

@@ -12,13 +12,14 @@ import pytest
 from fgo_local_exporter import pickup_updates as pickup
 from fgo_local_exporter.errors import ExportError
 from fgo_local_exporter.resource_catalog import (
-    PICKUP_BASE,
     PublicResourceClient,
     _redirect_allowed,
     validate_url,
 )
 from fgo_stat_core.infrastructure import public_download as images
 
+pytestmark = pytest.mark.usefixtures("mirror_services")
+PICKUP_BASE = "https://cdn.example.invalid/addons/"
 NEW = "88003641"
 
 
@@ -211,7 +212,7 @@ def test_own_index_has_no_redirect_or_upstream_even_in_manual_mode(monkeypatch):
 def test_default_dictionary_does_not_start_upstream_until_mirror_failure(monkeypatch):
     client = PublicResourceClient()
     url = "https://api.atlasacademy.io/repo/JP/master/mstGacha.json"
-    blob = "https://yx5679.com/fgo-stats/master/blobs/jp.0123456789abcdef.json"
+    blob = "https://cdn.example.invalid/assets/master/blobs/jp.0123456789abcdef.json"
     client._cdn_blob_map["atlas/repo/JP/master/mstGacha.json"] = blob
     calls = []
     error = None
@@ -258,9 +259,15 @@ def test_image_mirror_failure_only_retries_original_region_and_path(monkeypatch,
 
     monkeypatch.setattr(images.PublicImageDownloader, "_read", read)
     assert asyncio.run(images.PublicImageDownloader(timeout=0.8).fetch(original)) == b"original"
-    assert calls[0].startswith("https://yx5679.com/fgo-stats/")
-    assert len(calls) == 3
-    assert calls[1] == "https://yx5679.com/fgo-stats/test-pickups/atlas" + path[:-4] + ".webp"
+    prefix = (
+        PICKUP_BASE + "banners/" if failure == "banner" else "https://cdn.example.invalid/assets/atlas/"
+    )
+    assert calls[0].startswith(prefix)
+    if failure == "banner":
+        assert len(calls) == 2
+    else:
+        assert len(calls) == 3
+        assert calls[1] == "https://cdn.example.invalid/addons/atlas" + path[:-4] + ".webp"
     assert calls[-1] == "https://static.atlas.chaldea.center" + path
     assert images.get_image_source_mode() == "cdn"
 
@@ -280,7 +287,7 @@ def test_broken_blob_retries_public_url_but_unchanged_valid_blob_does_not(monkey
     client = PublicResourceClient()
     calls = []
     path = "repo/CN/master/mstGacha.json"
-    mirror = "https://yx5679.com/fgo-stats/master/blobs/"
+    mirror = "https://cdn.example.invalid/assets/master/blobs/"
     url = "https://api.atlasacademy.io/" + path
     original = b'[{"id":123,"type":1}]'
     digest = hashlib.sha256(original).hexdigest()
@@ -301,7 +308,7 @@ def test_broken_blob_retries_public_url_but_unchanged_valid_blob_does_not(monkey
     monkeypatch.setattr(client, "_build_openers", lambda: [])
     assert client.get(url, 1024) == original
     assert calls == [
-        "https://stats.fate-go.top/master-latest.json",
+        "https://updates.example.invalid/master-latest.json",
         mirror + blob,
         "https://api.atlas.chaldea.center/" + path,
     ]
@@ -452,7 +459,7 @@ def test_same_region_second_image_mirror_stops_before_upstream(monkeypatch, regi
     async def read(self, url, *, accept_webp=False):
         calls.append(url)
         assert accept_webp
-        if "/test-pickups/atlas/" in url:
+        if "/addons/atlas/" in url:
             return b"ok"
         raise images.CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED")
 
@@ -473,8 +480,8 @@ def test_same_region_second_image_mirror_stops_before_upstream(monkeypatch, regi
             == b"ok"
         )
         assert calls == [
-            f"https://yx5679.com/fgo-stats/{p}atlas/{region}/{folder}.webp"
-            for p in ("", "test-pickups/")
+            f"https://cdn.example.invalid/{p}atlas/{region}/{folder}.webp"
+            for p in ("assets/", "addons/")
         ]
 
 
@@ -495,10 +502,10 @@ def test_every_image_route_can_recover_on_next_attempt_without_changing_region(m
     assert asyncio.run(task) == b"recovered"
     assert calls[0] == calls[4]
     assert [url.split("/")[2] for url in calls] == [
-        "yx5679.com",
-        "yx5679.com",
+        "cdn.example.invalid",
+        "cdn.example.invalid",
         "static.atlas.chaldea.center",
         "static.atlasacademy.io",
-        "yx5679.com",
+        "cdn.example.invalid",
     ]
     assert all("/CN/Items/6501." in url for url in calls)

@@ -29,6 +29,10 @@ class AssetSpec:
     transparent: bool = False
 
     def __post_init__(self) -> None:
+        if re.fullmatch(r"banner-(?:[1-9]\d{0,8}|(?:jp-)?image-[1-9]\d{0,8}|ref-(?:cn|jp)-[a-z0-9-]+)\.png", self.filename):
+            from fgo_stat_core.infrastructure.public_download import approved_banner
+            if approved_banner(self.url):
+                return
         parsed = urlsplit(self.url)
         if (
             not re.fullmatch(r"[a-z0-9-]+\.png", self.filename)

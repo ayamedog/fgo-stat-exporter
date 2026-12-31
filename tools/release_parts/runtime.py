@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fgo_local_exporter.game_profile import load_profile, profile_values
 from fgo_local_exporter.reports import shared_report_revision
+from fgo_stat_core.infrastructure import mirror_config
 from release_parts.release_guard import require_source_free_release
 
 APP_MODULES = (
@@ -117,6 +118,7 @@ CORE_MODULES = (
     "infrastructure/__init__.py",
     "infrastructure/career_assets.py",
     "infrastructure/career_costs.py",
+    "infrastructure/mirror_config.py",
     "infrastructure/public_download.py",
     "infrastructure/native_support_adapter.py",
     "infrastructure/native_support_render.py",
@@ -137,7 +139,9 @@ CORE_DATA = (
     "infrastructure/native_support_ui/asset_hashes.json",
     "infrastructure/native_support_ui/font_manifest.json",
     "infrastructure/native_support_ui/native_geometry.json",
-)
+) + (("infrastructure/mirrors.local.json",) if mirror_config.CURRENT else ())
+
+
 RUNTIME_PACKAGES = (
     "pywebview",
     "pythonnet",
@@ -206,7 +210,7 @@ def build_runtime_authorized_0415(root, work, resources, documents, *, profile):
     """仅用于用户明确授权前端页面与五项应用参数的桌面候选包。"""
     from fgo_local_exporter import __version__
 
-    if __version__ not in {"0.4.15", "0.5.0"} or profile is None:
+    if __version__ not in {"0.4.15", "0.5.0", "0.5.1"} or profile is None:
         raise RuntimeError("授权范围仅限已授权版本的完整桌面客户端")
     return _build_runtime(root, work, resources, documents, profile=profile)
 
@@ -285,6 +289,7 @@ def _build_runtime(root, work, resources, documents, *, profile):
             + ":fgo_stat_core/"
             + str(Path(name).parent).replace("\\", "/"),
         ]
+    args += ["--hidden-import", "fgo_stat_core.features.report.gacha_pickups"]
     for name in (
         "pytest",
         "mypy",

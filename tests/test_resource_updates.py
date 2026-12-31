@@ -600,8 +600,10 @@ def test_catalog_ignores_arbitrary_urls_in_upstream_data():
     )
 
 
+@pytest.mark.usefixtures("mirror_services")
 def test_pickup_refresh_runs_even_with_no_master_change_and_master_failure(resources, monkeypatch):
-    from fgo_local_exporter import desktop_resources as desktop, pickup_updates as pickup
+    from fgo_local_exporter import desktop_resources as desktop
+    from fgo_local_exporter import pickup_updates as pickup
 
     manager, upstream = resources
     current = manager.current
@@ -683,3 +685,20 @@ def test_full_site_mirror_excludes_only_unused_details_and_validates_parts(tmp_p
     upstream.files.pop("mappingData.2.json")
     with pytest.raises(ExportError, match="RESOURCE_CATALOG_INCOMPLETE"):
         discover_catalog(upstream, threading.Event())
+
+
+def test_without_mirror_uses_public_sources_even_with_old_cdn_preference(monkeypatch, tmp_path):
+    from fgo_local_exporter.client_update import ClientUpdateChecker
+    from fgo_stat_core.infrastructure import mirror_config, public_download
+
+    monkeypatch.setattr(mirror_config, "CURRENT", None)
+    monkeypatch.setattr(public_download, "_IMAGE_SOURCE_MODE", "cdn")
+    (tmp_path / "source_mode.json").write_text('{"mode":"cdn"}')
+    manager = ResourceManager(tmp_path)
+    assert not manager.state()["cdn_available"]
+    assert manager.set_source_mode("cdn") == public_download.get_image_source_mode() == "default"
+    assert manager.client.refresh_cdn_index() == {}
+    assert not ClientUpdateChecker().snapshot()["enabled"]
+    assert not public_download._banner_index()[3]
+    with pytest.raises(ExportError, match="RESOURCE_MANIFEST_INVALID"):
+        manager.client.get_pickup("master-latest.json", 512, stop=threading.Event())

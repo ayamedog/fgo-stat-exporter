@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from fgo_local_exporter import __version__
+from fgo_stat_core.infrastructure import mirror_config
 
 __all__ = [
     "DEFAULT_QUARK_URL",
@@ -21,7 +22,6 @@ __all__ = [
     "sanitize_client_release",
 ]
 
-_UPDATE_URL = "https://stats.fate-go.top/master-latest.json"
 DEFAULT_QUARK_URL = "https://pan.quark.cn/s/e3713a5de104?pwd=PYGB"
 DEFAULT_QUARK_CODE = "PYGB"
 _VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
@@ -91,15 +91,23 @@ def sanitize_client_release(raw: object, current_version: str = __version__) -> 
 class ClientUpdateChecker:
     """非阻塞后台只读版本检查器；失败静默忽略，绝不影响离线使用。"""
 
-    def __init__(self, current_version: str = __version__, url: str = _UPDATE_URL):
+    def __init__(self, current_version: str = __version__, url: str | None = None):
         self.current_version = current_version
-        self.url = url
+        routes = mirror_config.CURRENT
+        self.url = url if url is not None else (routes.manifest_url if routes else None)
         self._lock = threading.Lock()
         self._result = sanitize_client_release(None, current_version)
         self._checked_at = 0.0
         self._running = False
 
-    def snapshot(self, *, hint_release: dict | None = None, trigger: bool = True) -> dict[str, object]:
+    def snapshot(
+        self, *, hint_release: dict | None = None, trigger: bool = True
+    ) -> dict[str, object]:
+        if not self.url:
+            return {
+                "checked": True, "has_update": False, "enabled": False,
+                "current_version": self.current_version,
+            }
         with self._lock:
             if hint_release is not None:
                 parsed = sanitize_client_release(hint_release, self.current_version)

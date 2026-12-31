@@ -55,7 +55,10 @@
       const image = document.createElement("img");
       image.alt = record.name || `卡池 #${record.gacha_id}`;
       image.src = url; image.decoding = "async";
-      container.prepend(image); note.textContent = "部分历史卡池图片可能复用，请以卡池名称、ID 和抽数为准。";
+      container.prepend(image);
+      note.textContent = record.banner_kind === "event" ? "本区活动共用封面，不代表各日的 UP 阵容。" :
+        record.banner_kind === "story" ? "本区剧情召唤共用示意图，非该时期独立原图。" :
+        "部分历史卡池图片可能复用，请以卡池名称、ID 和抽数为准。";
       button.hidden = true;
     } catch (error) {
       if (error.name === "AbortError") return;
@@ -75,13 +78,16 @@
     summary.append(title, total); row.append(summary);
     const body = document.createElement("div"); body.className = "detail-row-body";
     body.append(text("p", `${day(record.opened_at)} — ${day(record.closed_at)}`, "detail-period"));
-    const note = text("p", record.image_id ? "展开后按需加载图片。" : "该卡池暂无对应图片。", "detail-image-note");
+    const reserved=record.banner_kind==="reserved";
+    const available=!reserved && Boolean(record.image_id || record.banner_kind);
+    const note = text("p", available ? "展开后按需加载图片。" :
+      reserved ? "主表预留编号，无正式封面。" : "该卡池暂无可靠图片。", "detail-image-note");
     const button = text("button", "加载卡池图片", "button light"); button.type = "button";
-    body.append(note, button); button.hidden = !record.image_id;
+    body.append(note, button); button.hidden = !available;
     let started = false;
     const load = () => { started = true; loadImage(record, body, note, button); };
     button.addEventListener("click", load);
-    row.addEventListener("toggle", () => { if (row.open && record.image_id && !started) load(); });
+    row.addEventListener("toggle", () => { if (row.open && available && !started) load(); });
     row.append(body);
     return row;
   }

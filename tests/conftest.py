@@ -2,9 +2,22 @@
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+
+@pytest.fixture
+def mirror_services():
+    """统一用保留域名测试自建服务，不依赖开发机的实际发行配置。"""
+    from fgo_stat_core.infrastructure import mirror_config
+
+    routes = mirror_config.load(Path(__file__).resolve().parents[1] / "mirrors.example.json")
+    assert routes is not None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mirror_config, "CURRENT", routes)
+        yield routes
 
 
 @pytest.fixture

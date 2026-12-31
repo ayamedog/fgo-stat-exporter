@@ -13,6 +13,7 @@ from werkzeug.exceptions import HTTPException
 from fgo_local_exporter.errors import ExportError
 from fgo_local_exporter.sessions import LocalStore
 from fgo_local_exporter.settings import LocalConfig
+from fgo_stat_core.infrastructure import mirror_config
 
 __all__ = ["create_app"]
 
@@ -375,6 +376,7 @@ def create_app(
     def gacha_history():
         from fgo_stat_core.contracts.models import CaptureError
         from fgo_stat_core.features.report.gacha_records import gacha_page
+        from fgo_stat_core.infrastructure.public_download import banner_info
 
         if set(request.args) - {"q", "kind", "sort", "page"} or any(
             len(request.args.getlist(key)) != 1 for key in request.args
@@ -398,6 +400,10 @@ def create_app(
             g.visitor.state()
             if generation != g.visitor.generation or not g.visitor.export:
                 raise ExportError("STATISTICS_NOT_READY")
+            for row in value["rows"]:
+                kind, _ = banner_info(details.region, row["gacha_id"], row.get("image_id"))
+                if kind:
+                    row["banner_kind"] = kind
             return reply({**value, "generation": generation})
 
     @app.get("/api/gachas/<int:gacha_id>/image")
@@ -503,7 +509,7 @@ def create_app(
     def get_resource_source():
         getter = app.extensions.get("resource_manager_getter")
         manager = getter() if callable(getter) else None
-        mode = manager.source_mode if manager is not None else "cdn"
+        mode = manager.source_mode if manager is not None else mirror_config.mode()
         return reply({"mode": mode})
 
     @app.post("/api/resource-source")
@@ -512,6 +518,8 @@ def create_app(
         if not isinstance(data, dict) or data.get("mode") not in {"default", "cdn"}:
             return reply({"error": "REQUEST_INVALID"}, 400)
         mode = data["mode"]
+        if mode == "cdn" and not mirror_config.CURRENT:
+            return reply({"error": "RESOURCE_SOURCE_UNAVAILABLE"}, 400)
         retry = bool(data.get("retry"))
         getter = app.extensions.get("resource_manager_getter")
         manager = getter() if callable(getter) else None

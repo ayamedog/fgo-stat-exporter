@@ -199,7 +199,8 @@
   }
 
   window.renderResourceStatus = (resource, directory) => {
-    ensureSourceControls();
+    const hasMirror = resource.cdn_available === true;
+    if (hasMirror) ensureSourceControls();
     const busy = busyPhases.has(resource.phase), failed = resource.phase === "error";
     const checked = resource.last_checked_at > 0;
     const mode = resource.source_mode === "default" ? "default" : "cdn";
@@ -213,7 +214,7 @@
       busySinceMs = 0;
     }
     const elapsedSec = busy && busySinceMs ? Math.max(0, (Date.now() - busySinceMs) / 1000) : 0;
-    const isSlow = (busy && elapsedSec >= 10) || failed;
+    const isSlow = hasMirror && ((busy && elapsedSec >= 10) || failed);
     window.__fgoResourceSlowDefault = isSlow;
     window.__fgoResourceSlowStripText = isSlow ? `${curLabel}较慢 · 点此一键切${altLabel} ›` : "";
 
@@ -257,6 +258,8 @@
     $("desktop-images-meta").textContent = `已缓存图片 ${resource.public_images} 张 · 助战组件 ${resource.native_images} 张 · ${megabytes(resource.image_bytes)}`;
     let text;
     if (busy) text = resource.phase === "discovering" ? "正在检查从者、礼装、卡池、关卡及名称字典的最新版本…" : `${phases[resource.phase]}：${resource.current_file || "请稍候"}`;
+    else if (failed && !hasMirror && resource.error === "RESOURCE_DOWNLOAD_FAILED") text =
+      "无法连接公开资源源站，请检查网络后重试。" + (resource.ready ? "现有字典仍可使用。" : "");
     else if (failed) text = `${errors[resource.error] || "更新未完成，请重试。"}（${resource.error}）${resource.ready ? "现有字典仍可使用。" : ""}`;
     else if (checked) text = resource.result === "updated" ? `已启用新版本，本次下载 ${resource.repaired} 个字典文件。新版图片将在生成统计图时按需下载。` : `已检查最新字典，当前为最新版本；${resource.completed} 个文件通过校验，本次修复 ${resource.repaired} 个。`;
     else text = resource.ready ? "本机资源可用；检查更新后，新图片会在出图时按需下载并缓存。" : "正在准备统计资源…";

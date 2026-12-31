@@ -18,6 +18,8 @@ local.properties
 # 扫码协议配置不提交到仓库；客户端仅内置审核过的应用级固定参数。
 game-protocol.json
 protocol.json
+# 本机构建使用的服务地址不进入公开仓库。
+mirrors.local.json
 *.exe
 # 开发工具配置不提交到仓库。
 AGENTS.md

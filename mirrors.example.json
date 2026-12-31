@@ -1,0 +1,5 @@
+{
+  "manifest_url": "https://updates.example.invalid/master-latest.json",
+  "cdn_base": "https://cdn.example.invalid/assets/",
+  "pickup_base": "https://cdn.example.invalid/addons/"
+}

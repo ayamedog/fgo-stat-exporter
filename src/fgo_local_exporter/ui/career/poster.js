@@ -462,22 +462,11 @@ window.CareerPoster=(()=>{
         if(typeof window!=="undefined"&&window.CareerTreasure?.drawOpenChest?.(c,kind,cx,baseY,scale))return;
       });
     }
-    // 缺卡池图时的官方剧情召唤卡池横幅回退（有场景图画原版剧情池，无场景图时回退呼符）
+    // 没有核实封面的池保留其名称与抽数，不能用剧情召唤或相邻池顶替。
     function drawPoolFallback(x,y,w,h,iconSize=80,bg="rgba(22,48,92,0.7)"){
-      const storyImg=scenePic(jp?"story-banner-jp":"story-banner-cn");
-      if(storyImg){
-        paint.push(()=>{
-          if(!c.save||!c.rect||!c.clip)return;
-          c.save();c.beginPath();c.rect(x,y,w,h);c.clip();
-          const sc=Math.max(w/storyImg.naturalWidth,h/storyImg.naturalHeight);
-          const dw=storyImg.naturalWidth*sc,dh=storyImg.naturalHeight*sc;
-          c.drawImage(storyImg,x+(w-dw)/2,y+(h-dh)/2,dw,dh);
-          c.restore();
-        });
-        return;
-      }
       rect(x,y,w,h,bg);
-      art("item-4001",x+(w-iconSize)/2,y+(h-iconSize)/2,iconSize,iconSize);
+      const size=Math.min(iconSize,h-4);
+      art("item-4001",x+(w-size)/2,y+(h-size)/2,size,size);
     }
     // 雕花透景画框（取代冰冷的平涂白框+1px细线，四角带金线角花与菱钉）
     function ornatePanel(x,y,w,h,opts={}){
@@ -1092,6 +1081,18 @@ window.CareerPoster=(()=>{
     const heroTitle=badge||secBadges.tenure;
     const subHonor=secBadges.tenure!==heroTitle?secBadges.tenure:secBadges.archive;
     const stampPrefix=jp?"banner-jp-image-":"banner-image-";
+    function poolArt(pool,x,y,w,h){
+      const key=id(pool.image_id)?stampPrefix+pool.image_id:id(pool.id)?"banner-"+pool.id:"";
+      if(!key||!art(key,x,y,w,h))return false;
+      const kind=data.assets?.[key+".png"]?.banner_kind;
+      const label=kind==="event"?"活动图":kind==="story"?"示意图":"";
+      if(label){
+        const size=w>280?13:10,bw=size*3+8;
+        rect(x,y,bw,size+5,"rgba(13,31,52,0.84)");
+        text(label,x+3,y+(size+5)/2,bw-6,size,"#fff",600,"center");
+      }
+      return true;
+    }
     const yearStr=num(s.year)?String(s.year)+" 年":"今年";
     const headerTag=serverLabel+(data.as_of?"   /   "+day(data.as_of):"")+(data.demo&&!data.local_preview?"   ·   演示数据":"");
     const ownedText=collection?fmt(collection.owned_types)+(num(collection.released_types)?" / "+fmt(collection.released_types):""):"";
@@ -1601,7 +1602,7 @@ window.CareerPoster=(()=>{
           const p0=poolsAll[0];
           const b0H=226;
           ornatePanel(L,y,W,b0H,{bg:"rgba(7,18,44,0.84)",topBar:true});
-          const got0=id(p0.image_id)&&art(stampPrefix+p0.image_id,L+18,y+18,500,b0H-36);
+          const got0=poolArt(p0,L+18,y+18,500,b0H-36);
           if(!got0)drawPoolFallback(L+18,y+18,500,b0H-36,96);
           text(poolRankLabel(p0,0),L+540,y+48,W-560,29,gold,700,"left",displayNum);
           const n0=wrap(p0.name||"未收录新卡池",W-560,26,400,serif).slice(0,3);
@@ -1615,7 +1616,7 @@ window.CareerPoster=(()=>{
             rest.forEach((p,idx)=>{
               const x=L+idx*(cw+gap);
               ornatePanel(x,y,cw,rH,{bg:"rgba(8,20,46,0.78)"});
-              const g=id(p.image_id)&&art(stampPrefix+p.image_id,x+14,y+14,cw-28,142);
+              const g=poolArt(p,x+14,y+14,cw-28,142);
               if(!g)drawPoolFallback(x+14,y+14,cw-28,142,80);
               text(poolRankLabel(p,idx+1),x+16,y+176,cw-32,22,gold,700,"left",displayNum);
               block(rNames[idx],x+16,y+196,cw-32,21,30,"#eff6ff",400,"left",serif);
@@ -1633,7 +1634,7 @@ window.CareerPoster=(()=>{
           poolsYear.forEach((p,idx)=>{
             const x=L+idx*(cw+gap);
             ornatePanel(x,y,cw,yH,{bg:"rgba(7,17,42,0.82)",accent:ice,topBar:true});
-            const g=id(p.image_id)&&art(stampPrefix+p.image_id,x+12,y+16,cw-24,112);
+            const g=poolArt(p,x+12,y+16,cw-24,112);
             if(!g)drawPoolFallback(x+12,y+16,cw-24,112,68);
             text(poolRankLabel(p,idx),x+14,y+148,cw-28,21,gold,700,"left",displayNum);
             block(yNames[idx],x+14,y+166,cw-28,20,30,"#eef6ff",400,"left",serif);
@@ -2274,7 +2275,7 @@ window.CareerPoster=(()=>{
             const cardH=108;
             rect(rx,ry,rw,cardH,paperCard);
             strokeRect(rx,ry,rw,cardH,thin,1.2);
-            const g=id(p.image_id)&&art(stampPrefix+p.image_id,rx+10,ry+10,214,88);
+            const g=poolArt(p,rx+10,ry+10,214,88);
             if(!g)drawPoolFallback(rx+10,ry+10,214,88,52,paperAlt);
             strokeRect(rx+10,ry+10,214,88,"rgba(38,30,23,0.35)",1);
             text(poolRankLabel(p,idx),rx+236,ry+28,rw-248,21,red,800,"left",serif);
@@ -2934,7 +2935,7 @@ window.CareerPoster=(()=>{
               rect(x0,cy,colW,ch,paperCard);
               strokeRect(x0,cy,colW,ch,rule,1.2);
               const bw=twoCols?188:254;
-              const got=id(p.image_id)&&art(stampPrefix+p.image_id,x0+10,cy+10,bw,84);
+              const got=poolArt(p,x0+10,cy+10,bw,84);
               if(!got)drawPoolFallback(x0+10,cy+10,bw,84,52,paperAlt);
               strokeRect(x0+10,cy+10,bw,84,"rgba(25,28,34,0.34)",1);
               text(codePref+(idx+1)+" · "+poolRankLabel(p,idx),x0+bw+22,cy+26,colW-bw-32,19,red,850,"left",serif);
@@ -3536,7 +3537,7 @@ window.CareerPoster=(()=>{
           rect(L,y,W,p0H,parchCard);
           strokeRect(L,y,W,p0H,goldLine,1.6);
           strokeRect(L+5,y+5,W-10,p0H-10,rule,1);
-          const g0=id(p0.image_id)&&art(stampPrefix+p0.image_id,L+18,y+18,454,p0H-36);
+          const g0=poolArt(p0,L+18,y+18,454,p0H-36);
           if(!g0)drawPoolFallback(L+18,y+18,454,p0H-36,80,parchDeep);
           strokeRect(L+18,y+18,454,p0H-36,gold,1.2);
           text("PLATE Ⅰ · "+poolRankLabel(p0,0),L+496,y+48,W-516,24,crimson,850,"left",serif);
@@ -3552,7 +3553,7 @@ window.CareerPoster=(()=>{
               const x=L+idx*(cw+gap);
               rect(x,y,cw,rH,parchCard);
               strokeRect(x,y,cw,rH,rule,1.3);
-              const g=id(p.image_id)&&art(stampPrefix+p.image_id,x+14,y+14,cw-28,136);
+              const g=poolArt(p,x+14,y+14,cw-28,136);
               if(!g)drawPoolFallback(x+14,y+14,cw-28,136,68,parchDeep);
               strokeRect(x+14,y+14,cw-28,136,goldLine,1);
               text(poolRankLabel(p,idx+1),x+16,y+170,cw-32,20,crimson,850,"left",serif);
@@ -3572,7 +3573,7 @@ window.CareerPoster=(()=>{
             const x=L+idx*(cw+gap);
             rect(x,y,cw,yH,parchCard);
             strokeRect(x,y,cw,yH,rule,1.2);
-            const g=id(p.image_id)&&art(stampPrefix+p.image_id,x+10,y+12,cw-20,108);
+            const g=poolArt(p,x+10,y+12,cw-20,108);
             if(!g)drawPoolFallback(x+10,y+12,cw-20,108,58,parchDeep);
             strokeRect(x+10,y+12,cw-20,108,goldLine,1);
             text(poolRankLabel(p,idx),x+12,y+140,cw-24,19,crimson,850,"left",serif);
@@ -4114,7 +4115,7 @@ window.CareerPoster=(()=>{
           const cols=list.length,gap=14,cw=(W-28-gap*(cols-1))/cols;
           list.forEach((p,idx)=>{
             const x=L+14+idx*(cw+gap);
-            const g=id(p.image_id)&&art(stampPrefix+p.image_id,x,y+24,cw,112);
+            const g=poolArt(p,x,y+24,cw,112);
             if(!g)drawPoolFallback(x,y+24,cw,112,56,"#121d33");
             strokeRect(x,y+24,cw,112,"rgba(255,255,255,0.22)",1);
             text(poolRankLabel(p,idx),x+4,y+154,cw-8,18,gold,850,"center",serif);
@@ -4591,9 +4592,7 @@ window.CareerPoster=(()=>{
           list.forEach((p,idx)=>{
             const py=y+46+idx*82;
             if(idx)line(gx+14,py-4,gx+colW-14,py-4,border,1);
-            const bk=p.image_id?(jp?"banner-jp-image-":"banner-image-")+p.image_id:"";
-            if(bk&&photo(bk))art(bk,gx+14,py+6,154,60);
-            else drawPoolFallback(gx+14,py+6,154,60,36,cardTint);
+            if(!poolArt(p,gx+14,py+6,154,60))drawPoolFallback(gx+14,py+6,154,60,36,cardTint);
             text(str(p.name)||"未知卡池",gx+180,py+24,colW-278,17,deep,700);
             text(p.tied?"并列第 "+(p.rank||1)+" 名":"第 "+(p.rank||idx+1)+" 名",gx+180,py+52,colW-278,14,muted,600);
             text(fmt(p.pulls)+" 抽",gx+colW-92,py+38,78,19,gold,800,"right",displayNum);

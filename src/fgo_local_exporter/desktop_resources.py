@@ -18,6 +18,7 @@ from fgo_local_exporter.resource_catalog import (
     discover_catalog,
     validate_url,
 )
+from fgo_stat_core.infrastructure import mirror_config
 from fgo_stat_core.infrastructure.public_download import set_image_source_mode
 
 __all__ = ["ResourceManager", "local_data_root"]
@@ -87,13 +88,13 @@ class ResourceManager:
             if marker.is_file() and not marker.is_symlink() and marker.stat().st_size <= 256:
                 val = json.loads(marker.read_bytes())
                 if isinstance(val, dict) and val.get("mode") in {"default", "cdn"}:
-                    return val["mode"]
+                    return mirror_config.mode(val["mode"])
         except Exception:
             pass
-        return "cdn"
+        return mirror_config.mode()
 
     def set_source_mode(self, mode: str) -> str:
-        normalized = "default" if mode == "default" else "cdn"
+        normalized = mirror_config.mode(mode)
         with self.lock:
             self.source_mode = normalized
             self.client.set_source_mode(normalized)
@@ -129,6 +130,7 @@ class ResourceManager:
                 "last_checked_at": self.last_checked_at,
                 "started_at": self.started_at,
                 "source_mode": self.source_mode,
+                "cdn_available": mirror_config.CURRENT is not None,
                 **self.pickups.state(),
                 "public_images": self.public_images,
                 "native_images": self.native_images,
@@ -343,7 +345,7 @@ class ResourceManager:
         stage = None
         try:
             seed = self.current
-            if update and hasattr(self.client, "get_pickup"):
+            if update and mirror_config.CURRENT and hasattr(self.client, "get_pickup"):
                 if hasattr(self.client, "get_live_extra"):
                     old_spec = next(
                         (

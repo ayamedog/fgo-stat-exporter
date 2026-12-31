@@ -1083,12 +1083,9 @@
               ].filter(Boolean);
               let bImg = null;
               for (const fn of cands) { bImg = getImg(fn); if (bImg) break; }
-              let isFallback = false;
-              if (!bImg) {
-                const fbName = isJP ? "banner-jp-unavailable.png" : "banner-permanent-fallback.png";
-                bImg = getImg(fbName);
-                isFallback = !isJP && Boolean(bImg);
-              }
+              const coverKind = a.banner_kind || globalThis.FgoPublicImages?.banner?.(
+                isJP ? "JP" : "CN", a.gacha_id, a.banner_image_id)?.kind;
+              const label = coverKind === "event" ? "活动共用图" : coverKind === "story" ? "剧情示意图" : "";
               if (bImg) drawContain(c, bImg, ix0, iy0, iw0, ih0);
               else drawImageMissing(c, ix0, iy0, iw0, ih0);
 
@@ -1124,12 +1121,12 @@
               const lines = wrapLines(c, short, mw, 3);
               lines.forEach((ln, li) => c.fillText(ln, mx, ry + 18 + li * 21));
               let nextY = ry + 18 + lines.length * 21 + 3;
-              if (isFallback) {
+              if (label && bImg) {
                 c.fillStyle = "#fff4d1";
                 c.fillRect(mx, nextY, 84, 15);
                 c.fillStyle = "#8c7a4d";
                 c.font = `500 10px ${FONT_SANS}`;
-                c.fillText("缺图 · 常驻池示意", mx + 2, nextY + 2);
+                c.fillText(label, mx + 2, nextY + 2);
                 nextY += 18;
               }
               const fmtMode = pd.key === "all_time" ? "ymd" : "md";
@@ -1740,7 +1737,6 @@
           if (a.gacha_id) keys.add(`banner-${a.gacha_id}.png`);
         }
       }
-      keys.add(isJP ? "banner-jp-unavailable.png" : "banner-permanent-fallback.png");
     }
     const rVal = metricVal(report, "finale_raid");
     if (rVal && Array.isArray(rVal.pillars)) {
