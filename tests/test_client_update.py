@@ -139,3 +139,17 @@ def test_desktop_window_disables_dwm_shadow_and_matches_page_bg(monkeypatch, tmp
     main()
     assert captured["kwargs"].get("shadow") is False
     assert captured["kwargs"].get("background_color") == "#e4f3f7"
+
+
+def test_android_native_bridge_uses_numeric_message_id():
+    from pathlib import Path
+
+    pkg_root = Path(__file__).resolve().parents[1] / "src" / "fgo_local_exporter"
+    res_js = (pkg_root / "ui" / "resource-status.js").read_text(encoding="utf-8")
+    mob_js = (pkg_root / "mobile_static" / "mobile.js").read_text(encoding="utf-8")
+    mob_css = (pkg_root / "mobile_static" / "mobile.css").read_text(encoding="utf-8")
+    # MainActivity.java 严格校验 FgoNative 消息 id 必须匹配 ^[0-9]{1,12}$，禁止拼接字母前缀
+    assert '"upd-"' not in res_js and "'upd-'" not in res_js
+    assert "fgoNativeOpenDownload" in res_js and "fgoNativeOpenDownload" in mob_js
+    # 移动端更新横幅为纵向 flex，必须重置 flex-basis 避免 260px 空白
+    assert "flex:0 0 auto" in mob_css

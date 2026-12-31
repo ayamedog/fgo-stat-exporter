@@ -289,6 +289,10 @@
   };
   $("source-repository")?.addEventListener("click", openRepo);
   $("mobile-open-repo-btn")?.addEventListener("click", openRepo);
+  window.fgoNativeOpenDownload = async url => {
+    try { await command("open_download_url", [url]); }
+    catch (error) { notice(error.message, {toast: true}); }
+  };
 
   async function refresh() {
     if (busy || !window.FgoNative) return;

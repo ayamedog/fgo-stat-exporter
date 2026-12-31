@@ -48,13 +48,41 @@
       window.pywebview.api.open_download_url(target).catch(() => {});
       return;
     }
+    if (typeof window.fgoNativeOpenDownload === "function") {
+      window.fgoNativeOpenDownload(target);
+      return;
+    }
     if (window.FgoNative?.postMessage) {
       try {
-        window.FgoNative.postMessage(JSON.stringify({id: "upd-" + Date.now(), method: "open_download_url", args: [target]}));
+        const numericId = String((Date.now() % 899999999) + 100000000);
+        window.FgoNative.postMessage(JSON.stringify({id: numericId, method: "open_download_url", args: [target]}));
         return;
       } catch (_) {}
     }
     window.open(target, "_blank", "noopener,noreferrer");
+  }
+
+  async function copyPlainText(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
   }
 
   // ---- 自动版本更新提示（仅提供夸克网盘下载与提取码复制，不放 GitHub，不自动下载安装包） ----
@@ -99,12 +127,8 @@
     copyBtn.textContent = `复制提取码`;
     copyBtn.addEventListener("click", async () => {
       const code = info.quark_code || "PYGB";
-      try {
-        await navigator.clipboard.writeText(code);
-        copyBtn.textContent = `已复制 ${code}`;
-      } catch (_) {
-        copyBtn.textContent = `提取码：${code}`;
-      }
+      const copied = await copyPlainText(code);
+      copyBtn.textContent = copied ? `已复制 ${code}` : `提取码：${code}`;
       window.setTimeout(() => { copyBtn.textContent = "复制提取码"; }, 2400);
     });
 
