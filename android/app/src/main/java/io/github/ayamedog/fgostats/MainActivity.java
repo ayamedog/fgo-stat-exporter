@@ -421,10 +421,47 @@ public final class MainActivity extends Activity {
                 reply.postMessage(value.toString());
         });
     }
-    private void openRepository(String id, JavaScriptReplyProxy reply) {
+    private void openInBrowser(String finalTarget, String id, JavaScriptReplyProxy reply) {
         runOnUiThread(() -> {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_REPOSITORY)));
+                Uri uri = Uri.parse(finalTarget);
+                Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+                probe.addCategory(Intent.CATEGORY_BROWSABLE);
+                PackageManager pm = getPackageManager();
+                String browserPkg = null;
+                android.content.pm.ResolveInfo def = pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
+                if (def != null && def.activityInfo != null && def.activityInfo.packageName != null
+                    && !"android".equals(def.activityInfo.packageName)
+                    && !getPackageName().equals(def.activityInfo.packageName)) {
+                    browserPkg = def.activityInfo.packageName;
+                }
+                if (browserPkg == null) {
+                    List<android.content.pm.ResolveInfo> list = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+                    if (list != null) {
+                        for (android.content.pm.ResolveInfo info : list) {
+                            if (info.activityInfo != null && info.activityInfo.packageName != null
+                                && !"android".equals(info.activityInfo.packageName)
+                                && !getPackageName().equals(info.activityInfo.packageName)) {
+                                browserPkg = info.activityInfo.packageName;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Intent view = new Intent(Intent.ACTION_VIEW, uri);
+                view.addCategory(Intent.CATEGORY_BROWSABLE);
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (browserPkg != null) {
+                    view.setPackage(browserPkg);
+                }
+                try {
+                    startActivity(view);
+                } catch (ActivityNotFoundException | SecurityException firstErr) {
+                    Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
+                    fallback.addCategory(Intent.CATEGORY_BROWSABLE);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(fallback);
+                }
                 post(reply, new JSONObject().put("id", id).put("ok", true));
             } catch (ActivityNotFoundException | SecurityException error) {
                 failed(reply, id, "BROWSER_UNAVAILABLE");
@@ -432,6 +469,10 @@ public final class MainActivity extends Activity {
                 failed(reply, id, "LOCAL_OPERATION_FAILED");
             }
         });
+    }
+
+    private void openRepository(String id, JavaScriptReplyProxy reply) {
+        openInBrowser(SOURCE_REPOSITORY, id, reply);
     }
 
     private void openDownloadUrl(String rawUrl, String id, JavaScriptReplyProxy reply) {
@@ -447,17 +488,7 @@ public final class MainActivity extends Activity {
                 target = trimmed;
             }
         }
-        final String finalTarget = target;
-        runOnUiThread(() -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(finalTarget)));
-                post(reply, new JSONObject().put("id", id).put("ok", true));
-            } catch (ActivityNotFoundException | SecurityException error) {
-                failed(reply, id, "BROWSER_UNAVAILABLE");
-            } catch (JSONException error) {
-                failed(reply, id, "LOCAL_OPERATION_FAILED");
-            }
-        });
+        openInBrowser(target, id, reply);
     }
     private void failed(JavaScriptReplyProxy reply, String id, String code) {
         try { post(reply, new JSONObject().put("id", id).put("ok", false).put("error", code)); }

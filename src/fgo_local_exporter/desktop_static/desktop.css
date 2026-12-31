@@ -33,7 +33,7 @@
 .resource-slow-banner .button{font-size:13px;padding:7px 12px;min-height:34px;white-space:nowrap}
 
 .client-update-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border-radius:10px;background:linear-gradient(135deg,#fff8e3,#eef8fd);border:1px solid #d9c589;box-shadow:0 2px 8px rgba(32,70,95,.07)}
-.client-update-copy{flex:1 1 260px;min-width:0}
+.client-update-copy{flex:1 1 auto;min-width:220px}
 .client-update-copy strong{display:block;font-size:14px;color:#20465f}
 .client-update-copy p{margin:4px 0 0;font-size:12px;color:#58758a;line-height:1.45}
 .client-update-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
