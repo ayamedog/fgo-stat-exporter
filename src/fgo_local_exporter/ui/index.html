@@ -9,7 +9,14 @@
   <title>FGO 抓包统计</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/gacha-records.css">
+  <link rel="stylesheet" href="/career/inline-poster.css">
+  <link rel="stylesheet" href="/career/draws-stats.css">
   <script src="/static/html-to-image.js" defer></script>
+  <script src="/career/peers.js" defer></script>
+  <script src="/career/poster.js" defer></script>
+  <script src="/career/treasure.js" defer></script>
+  <script src="/career/inline-poster.js" defer></script>
+  <script src="/career/draws-stats.js" defer></script>
   <script src="/static/app.js" defer></script>
   <script src="/static/gacha-records.js" defer></script>
   <script src="/static/resource-status.js" defer></script>
@@ -72,30 +79,96 @@
           <div class="status-line" id="status-line" role="status" aria-live="polite"><span class="status-dot"></span><span id="status-message">从左侧选择一种方式，带来你的统计数据。</span></div>
           <div id="empty-result" class="empty-result"><div class="empty-pages" aria-hidden="true"><span>✦</span><i></i><i></i><i></i></div><h3>尚未读取统计数据</h3><p>选择区服后扫码、密码登录，或导入已有文件。<br>数据就绪后可下载原始 JSON 或生成统计图。</p></div>
           <div id="snapshot" hidden>
-            <div class="account-line"><div class="account-avatar" aria-hidden="true">✦</div><div class="account-title"><span class="caption">角色信息</span><h3 id="account-name"></h3><p><span id="account-server"></span><span class="dot-divider">·</span><span id="account-level"></span></p></div><span class="snapshot-check">已提取<br><b>统计数据</b></span></div>
+            <div class="account-line"><div class="account-avatar" aria-hidden="true">✦</div><div class="account-title"><span class="caption">当前御主档案</span><h3 id="account-name"></h3><p><span id="account-server"></span><span class="dot-divider">·</span><span id="account-level"></span></p></div><span class="snapshot-check">已就绪</span></div>
             <dl class="snapshot-grid"><div><dt>采集时间</dt><dd id="captured-at"></dd></div><div><dt>数据覆盖</dt><dd id="table-count"></dd></div><div><dt>原始 JSON</dt><dd id="file-size"></dd></div></dl>
-            <section class="raid-summary" id="raid-summary" hidden aria-labelledby="raid-title">
-              <div class="raid-heading"><h3 id="raid-title">终章 · 支柱七树战</h3><span>合计 <b id="raid-total"></b> 次</span></div>
-              <ul class="raid-grid" id="raid-grid"></ul>
-              <p id="raid-note"></p>
-            </section>
+            <div class="export-line" id="export-actions" hidden><a class="button primary" id="download-json" href="/api/export" download>下载原始 JSON <span aria-hidden="true">↧</span></a><span class="expiry-note">本机临时缓存剩余 <b id="data-remaining"></b><br>离开前请及时保存</span></div>
+            <div class="battle-accordions">
+              <details class="battle-fold raid-summary" id="raid-summary" hidden>
+                <summary><span id="raid-title">终章 · 支柱七树战</span><span class="fold-right">合计 <b id="raid-total"></b> 次 ▾</span></summary>
+                <div class="battle-fold-body">
+                  <ul class="raid-grid" id="raid-grid"></ul>
+                  <p id="raid-note"></p>
+                </div>
+              </details>
+              <details class="battle-fold grand-duel-summary" id="grand-duel-summary" hidden>
+                <summary><span id="grand-duel-title">冠位钻研战</span><span class="fold-right">合计 <b id="grand-duel-total"></b> 次 ▾</span></summary>
+                <div class="battle-fold-body">
+                  <ul class="grand-duel-grid" id="grand-duel-grid"></ul>
+                </div>
+              </details>
+            </div>
           </div>
           <div class="error-box" id="error-box" hidden><b id="error-title"></b><p id="error-message"></p><code id="error-code"></code></div>
-        </section>
-
-        <section class="card report-card" aria-labelledby="report-title">
-          <div class="section-label"><span class="index">03</span><div><h2 id="report-title">生成统计图</h2><p>选择需要显示的内容</p></div><span class="little-star" aria-hidden="true">✦</span></div>
-          <p class="report-description">读取数据后即可预览统计图，<br class="desktop-break">保存为一张完整长图。好友 ID 默认隐藏。</p>
-          <div class="export-line" id="export-actions" hidden><a class="button primary" id="download-json" href="/api/export" download>下载原始 JSON <span aria-hidden="true">↧</span></a><span class="expiry-note">本次记录剩余 <b id="data-remaining"></b><br>离开前请及时保存</span></div>
-          <div class="report-options"><label><input id="show-support" type="checkbox" checked> 显示助战编成</label><label><input id="show-friend" type="checkbox"> 显示好友 ID</label></div>
-          <div class="report-action"><button class="button outline" id="build-report" type="button" disabled>生成统计图 <span aria-hidden="true">↗</span></button><p id="report-note">请先登录获取或导入数据。</p></div>
-          <div class="report-error" id="report-error" role="status" hidden></div>
-          <p class="note" id="report-warning" role="status" hidden></p>
         </section>
       </div>
     </div>
 
-    <section class="card details-card" id="account-detail-card" aria-labelledby="details-title" hidden>
+    <section class="main-workspace" id="main-workspace" aria-label="统计与抽卡工作区" hidden>
+      <div class="ws-header">
+        <div class="ws-tabs" role="tablist" aria-label="功能视图切换">
+          <button class="ws-tab" id="ws-tab-poster" role="tab" aria-selected="true" aria-controls="ws-panel-poster" type="button">✦ 统计长图</button>
+          <button class="ws-tab" id="ws-tab-draws" role="tab" aria-selected="false" aria-controls="ws-panel-draws" type="button">◈ 抽卡统计与卡池记录</button>
+        </div>
+        <div class="ws-extra-actions">
+          <span class="field-hint" id="report-note">请先登录获取或导入数据。</span>
+        </div>
+      </div>
+
+      <div class="ws-panel" id="ws-panel-poster" role="tabpanel" aria-labelledby="ws-tab-poster">
+        <div class="poster-studio-bar">
+          <div class="studio-row">
+            <div class="studio-styles" role="group" aria-label="选择统计长图风格">
+              <button class="inline-style-btn" type="button" data-style="newspaper" aria-pressed="true"><span class="sw sw-newspaper" aria-hidden="true"></span>人理特刊</button>
+              <button class="inline-style-btn" type="button" data-style="chaldea" aria-pressed="false"><span class="sw sw-chaldea" aria-hidden="true"></span>星海画卷</button>
+              <button class="inline-style-btn" type="button" data-style="dossier" aria-pressed="false"><span class="sw sw-dossier" aria-hidden="true"></span>机密档案</button>
+              <button class="inline-style-btn" type="button" data-style="gallery" aria-pressed="false"><span class="sw sw-gallery" aria-hidden="true"></span>魔导手卷</button>
+              <button class="inline-style-btn" type="button" data-style="finale" aria-pressed="false"><span class="sw sw-finale" aria-hidden="true"></span>星海剧场</button>
+              <button class="inline-style-btn" type="button" data-style="classic" aria-pressed="false"><span class="sw sw-classic" aria-hidden="true"></span>经典统计图</button>
+            </div>
+            <label class="studio-select-wrap"><span>快速切换</span><select id="report-style" aria-label="选择统计图风格" disabled><option value="newspaper">人理特刊</option><option value="chaldea">星海画卷</option><option value="dossier">机密档案</option><option value="gallery">魔导手卷</option><option value="finale">星海剧场</option><option value="classic">经典统计图</option></select></label>
+          </div>
+          <div class="studio-row">
+            <div class="studio-options">
+              <label><input id="show-name" type="checkbox" checked> 显示昵称</label>
+              <label><input id="show-pulls" type="checkbox" checked> 显示抽数</label>
+              <label><input id="show-support" type="checkbox" checked> 显示助战编成</label>
+              <label><input id="show-friend" type="checkbox"> 显示好友 ID</label>
+            </div>
+            <div class="studio-cta">
+              <button class="button primary" id="build-report" type="button" disabled>生成统计图 <span aria-hidden="true">↗</span></button>
+              <button class="button outline" id="studio-download" type="button" disabled>保存 PNG 原图 <span aria-hidden="true">↧</span></button>
+            </div>
+          </div>
+          <div class="studio-honor-bar" id="studio-honor-bar">
+            <div class="inline-poster-honor">
+              <span class="inline-honor-badge" id="studio-honor-name">核心称号：—</span>
+              <button class="inline-mini-btn" id="studio-honor-next" type="button">换个称号</button>
+              <button class="inline-mini-btn" id="studio-honor-drawer-btn" type="button">称号库</button>
+            </div>
+            <span class="field-hint">所有图片均在本机离线合成，修改勾选即时生效。</span>
+          </div>
+          <div class="inline-honor-drawer" id="studio-honor-drawer" hidden></div>
+        </div>
+        <div class="report-error" id="career-note" role="status" hidden></div>
+        <div class="report-error" id="report-error" role="status" hidden></div>
+        <p class="note" id="report-warning" role="status" hidden></p>
+        <div class="studio-status-row" id="studio-status-row"><b id="studio-active-title">复古新闻特刊</b></div>
+        <div class="inline-poster-canvas-wrap" id="poster-canvas-wrap"><div class="poster-empty-tip">导入数据或扫码完成后，将自动在此处生成高清统计长图。</div></div>
+        <div class="studio-bottom-status" id="studio-bottom-status" role="status" aria-live="polite" hidden><span class="studio-spinner" aria-hidden="true"></span><span id="studio-status"></span></div>
+        <section class="report-viewer classic-embedded" id="report-viewer" aria-labelledby="viewer-title" hidden>
+          <div class="viewer-toolbar"><div><span class="eyebrow">原版统计图</span><h2 id="viewer-title">FGO 抓包统计图（经典原版）</h2><p id="viewer-meta">图片在本机生成。</p></div><div class="viewer-actions"><button class="button primary" id="download-image" type="button">保存完整长图 ↧</button><details class="save-help"><summary>保存遇到问题？</summary><div><p>部分手机无法合成超长图片，可改为分段保存。</p><button class="button light" id="download-sections" type="button">分段保存</button></div></details></div></div>
+          <p class="image-progress" id="image-progress" role="status" aria-live="polite"></p>
+          <div class="preview-scroll" id="preview-scroll"><div class="preview-stage" id="preview-stage"><iframe id="report-frame" title="FGO 统计报告预览" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div></div>
+          <div class="local-images" id="local-images" hidden><p>图片已在本机生成，可点击保存或右键保存。</p><div id="image-links"></div></div>
+        </section>
+      </div>
+
+      <div class="ws-panel" id="ws-panel-draws" role="tabpanel" aria-labelledby="ws-tab-draws" hidden>
+        <div id="draws-browser"></div>
+      </div>
+    </section>
+
+    <section class="card details-card" id="account-detail-card" aria-labelledby="details-title" hidden style="display:none !important">
       <div class="section-label"><span class="index">04</span><div><h2 id="details-title">卡池抽卡记录</h2><p>查看每个卡池的累计次数</p></div></div>
       <div class="detail-tabs" role="group" aria-label="选择统计明细">
         <button class="button outline" id="show-gachas" type="button" aria-pressed="false">查看卡池记录</button>
@@ -111,13 +184,6 @@
         <div id="detail-list" class="detail-list"></div>
         <div class="detail-pagination" id="detail-pagination" hidden><button class="button light" id="detail-prev" type="button">上一页</button><span id="detail-page"></span><button class="button light" id="detail-next" type="button">下一页</button></div>
       </div>
-    </section>
-
-    <section class="report-viewer" id="report-viewer" aria-labelledby="viewer-title" hidden>
-      <div class="viewer-toolbar"><div><span class="eyebrow">统计结果</span><h2 id="viewer-title">FGO 抓包统计图</h2><p id="viewer-meta">图片由浏览器在你的设备上生成。</p></div><div class="viewer-actions"><button class="button primary" id="download-image" type="button">保存完整长图 ↧</button><details class="save-help"><summary>保存遇到问题？</summary><div><p>部分手机无法合成超长图片，可改为分段保存。</p><button class="button light" id="download-sections" type="button">分段保存</button></div></details></div></div>
-      <p class="image-progress" id="image-progress" role="status" aria-live="polite"></p>
-      <div class="preview-scroll" id="preview-scroll"><div class="preview-stage" id="preview-stage"><iframe id="report-frame" title="FGO 统计报告预览" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div></div>
-      <div class="local-images" id="local-images" hidden><p>图片已在本机生成，可点击保存或右键保存。</p><div id="image-links"></div></div>
     </section>
 
     <footer class="footer"><p>原始 JSON 和统计数据在本机内存中最多保留 10 分钟。保存的文件请自行保管。程序不上传账号数据或操作记录。</p><button id="clear-session" type="button">立即清除本次数据</button></footer>

@@ -1,5 +1,6 @@
 """客户端公开字典准备；不读取账号、不连接统计网站、不下载可执行代码。"""
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -286,14 +287,31 @@ class ResourceManager:
                 self.total_bytes = sum(
                     f.get("bytes", 0) for g in manifest["groups"].values() for f in g["files"]
                 )
+            # 版本未变且本地启用目录完好时，原地校验全部文件即可秒完，避免重复拷贝 70MB 与二次联网卡顿。
+            if (
+                update
+                and manifest["version"] == self.version
+                and seed is not None
+                and seed.parent == self.root
+                and self._fast_verify_current(seed, manifest)
+            ):
+                with self.lock:
+                    self.phase, self.error = "ready", ""
+                    self.result = "current"
+                    self.last_checked_at = int(time.time())
+                    self.current_file = ""
+                return
             stage = self.root / (".staging-" + uuid.uuid4().hex)
             stage.mkdir()
             seed_groups = self.manifest["groups"] if seed is not None else {}
+            pending_downloads = []
+            group_dirs = {}
             for group, metadata in manifest["groups"].items():
                 directory = stage / group
                 directory.mkdir(parents=True, exist_ok=True)
                 if directory.is_symlink():
                     raise ExportError("RESOURCE_PATH_INVALID")
+                group_dirs[group] = directory
                 for spec in metadata["files"]:
                     if self.stop.is_set():
                         raise ExportError("CANCELLED")
@@ -335,14 +353,90 @@ class ResourceManager:
                     trusted_hash = "sha256" in spec or "upstream_md5" in spec
                     if cache_key and trusted_hash and not path.exists():
                         self._reuse_download(path, cache_key, group, spec)
-                    downloaded = self._file(directory, spec)
-                    if downloaded and cache_key and trusted_hash:
-                        self._remember_download(path, cache_key, group, spec)
-                    with self.lock:
-                        self.completed += 1
-                        self.checked_bytes += spec["bytes"]
-                        self.current_bytes = 0
-                        self.repaired += bool(downloaded)
+                    if path.exists() and self._valid_file(path, spec) is not None:
+                        self._file(directory, spec)
+                        with self.lock:
+                            self.completed += 1
+                            self.checked_bytes += spec["bytes"]
+                            self.current_bytes = 0
+                    else:
+                        pending_downloads.append((group, directory, spec, trusted_hash))
+
+            if pending_downloads:
+                inflight: dict[str, int] = {}
+                cancel_batch = threading.Event()
+
+                class _BatchStop:
+                    def __init__(self, outer, inner):
+                        self._outer, self._inner = outer, inner
+
+                    def is_set(self):
+                        return self._outer.is_set() or self._inner.is_set()
+
+                    def wait(self, sec):
+                        end = time.monotonic() + sec
+                        while time.monotonic() < end:
+                            if self.is_set():
+                                return True
+                            time.sleep(min(0.05, max(0.0, end - time.monotonic())))
+                        return self.is_set()
+
+                batch_stop = _BatchStop(self.stop, cancel_batch)
+
+                def download_one(item):
+                    group, directory, spec, trusted_hash = item
+                    fname = spec["filename"]
+                    key = f"{group}/{fname}"
+
+                    def on_progress(count):
+                        with self.lock:
+                            inflight[key] = count
+                            self.current_bytes = sum(inflight.values())
+                            self.current_file = fname
+
+                    try:
+                        downloaded = self._file(
+                            directory, spec, progress=on_progress, stop=batch_stop
+                        )
+                        if downloaded and cache_key and trusted_hash:
+                            self._remember_download(directory / fname, cache_key, group, spec)
+                        with self.lock:
+                            inflight.pop(key, None)
+                            self.completed += 1
+                            self.checked_bytes += spec["bytes"]
+                            self.current_bytes = sum(inflight.values())
+                            self.repaired += bool(downloaded)
+                    except BaseException:
+                        with self.lock:
+                            inflight.pop(key, None)
+                            self.current_bytes = sum(inflight.values())
+                        cancel_batch.set()
+                        raise
+
+                workers = (
+                    min(4, len(pending_downloads))
+                    if isinstance(self.client, PublicResourceClient)
+                    else 1
+                )
+                if workers > 1:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                        futures = [pool.submit(download_one, it) for it in pending_downloads]
+                        first_error = None
+                        for fut in concurrent.futures.as_completed(futures):
+                            try:
+                                fut.result()
+                            except Exception as err:
+                                if first_error is None:
+                                    first_error = err
+                                    cancel_batch.set()
+                        if first_error is not None:
+                            raise first_error
+                else:
+                    for it in pending_downloads:
+                        download_one(it)
+
+            for group, metadata in manifest["groups"].items():
+                directory = group_dirs[group]
                 metadata.pop("_source_text", None)
                 metadata["resource_version"] = manifest["version"]
                 self._write(
@@ -414,7 +508,53 @@ class ResourceManager:
                 # 只删除本次生成且已核对父目录的暂存目录，不清理已有版本或用户文件。
                 shutil.rmtree(stage, ignore_errors=True)
 
-    def _file(self, directory, spec):
+    def _fast_verify_current(self, seed, manifest):
+        """原地逐文件核验当前已启用目录的清单与哈希；若任一文件缺失或损坏，返回 False 走完整修复。"""
+        try:
+            current_manifest = self._read_manifest(seed)
+        except Exception:
+            return False
+        if current_manifest.get("version") != manifest.get("version"):
+            return False
+        seed_groups = current_manifest.get("groups", {})
+        checked_files = 0
+        checked_bytes = 0
+        total_bytes = 0
+        for group, metadata in manifest["groups"].items():
+            old_group = seed_groups.get(group)
+            if not isinstance(old_group, dict):
+                return False
+            old_by_name = {s["filename"]: s for s in old_group.get("files", [])}
+            for spec in metadata["files"]:
+                if self.stop.is_set():
+                    raise ExportError("CANCELLED")
+                old_spec = old_by_name.get(spec["filename"])
+                if old_spec is None:
+                    return False
+                check_spec = dict(spec)
+                if "sha256" not in check_spec and "sha256" in old_spec:
+                    check_spec["sha256"] = old_spec["sha256"]
+                if "bytes" not in check_spec and "bytes" in old_spec:
+                    check_spec["bytes"] = old_spec["bytes"]
+                with self.lock:
+                    self.phase, self.current_file, self.current_bytes = (
+                        "checking",
+                        check_spec["filename"],
+                        0,
+                    )
+                if self._valid_file(seed / group / check_spec["filename"], check_spec) is None:
+                    return False
+                file_bytes = check_spec.get("bytes", 0)
+                checked_files += 1
+                checked_bytes += file_bytes
+                total_bytes += file_bytes
+                with self.lock:
+                    self.completed = checked_files
+                    self.checked_bytes = checked_bytes
+                    self.total_bytes = max(self.total_bytes, total_bytes)
+        return True
+
+    def _file(self, directory, spec, *, progress=None, stop=None):
         self._check_spec(spec)
         path = directory / spec["filename"]
         raw = self._valid_file(path, spec)
@@ -422,8 +562,14 @@ class ResourceManager:
         if downloaded:
             with self.lock:
                 self.phase = "downloading"
+                self.current_file = spec["filename"]
             expected = spec.get("bytes", 16 * 1024 * 1024)
-            raw = self.client.get(spec["url"], expected, progress=self._progress, stop=self.stop)
+            raw = self.client.get(
+                spec["url"],
+                expected,
+                progress=progress or self._progress,
+                stop=stop or self.stop,
+            )
             if not self._matches(raw, spec):
                 raise ExportError("RESOURCE_VERSION_CHANGED")
         try:

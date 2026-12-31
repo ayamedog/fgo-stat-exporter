@@ -371,14 +371,17 @@ const FgoCaptchaIsolation = (() => {
     if (value.report_phase === "ready" && value.report_version && shownReport !== value.report_version) {
       discardImages();
       shownReport = value.report_version;
-      $("report-viewer").hidden = false;
+      const styleEl = $("report-style");
+      if (!styleEl || styleEl.value === "classic") $("report-viewer").hidden = false;
       $("report-frame").src = `/api/report/${shownReport}/view`;
       $("viewer-meta").textContent = window.fgoNativeGallery ? "图片在本机生成，点击保存即可存入系统相册。" : window.fgoDesktopSave ? "图片在本机生成，保存时会打开系统文件选择器。" : mobileSaving() ? "图片由浏览器在你的设备上生成。保存时请长按生成后的统计图片。" : "图片由浏览器在你的设备上生成。默认保存为完整长图。";
     } else if (shownReport && (!value.report_version || !complete)) {
       clearReport();
     }
     updateCountdown(); controls();
-    window.dispatchEvent(new CustomEvent("fgo-state", {detail:{ready:!!complete, generation:value.generation, engine:value.engine_revision || ""}}));
+    const classicProgress = value.report_phase === "queued" ? "正在排队生成经典统计图，请稍候…" : value.report_phase === "building" ? reportProgress(value.report_progress) : "";
+    window.dispatchEvent(new CustomEvent("fgo-classic-state", {detail:{phase:value.report_phase || "idle", version:value.report_version || "", error:value.report_error ? describe(value.report_error) : "", progressText:classicProgress}}));
+    window.dispatchEvent(new CustomEvent("fgo-state", {detail:{ready:!!complete, available:Boolean(value.report_available), generation:value.generation, engine:value.engine_revision || "", grand_duel:complete ? value.preview?.grand_duel || null : null}}));
   }
   async function poll() {
     const epoch = sessionEpoch;
@@ -548,6 +551,7 @@ const FgoCaptchaIsolation = (() => {
   $("clear-session").addEventListener("click", async () => {
     if (pending || cancelInFlight) return;
     $("password-account").value = ""; $("password-secret").value = "";
+    window.dispatchEvent(new CustomEvent("fgo-user-reset"));
     try { await clearCurrentSession(); }
     catch (error) { showError(error.code); }
   });

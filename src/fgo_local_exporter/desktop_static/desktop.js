@@ -122,6 +122,12 @@
     notice(result.saved ? `统计图片已保存：${result.name}` : "已取消保存，没有写入文件。");
     await refresh();
   };
+  window.fgoDesktopSavePoster = async (dataUrl, name) => {
+    const result = await command("save_poster", dataUrl, name);
+    notice(result.saved ? `统计长图已保存：${result.name}` : "已取消保存，没有写入文件。");
+    await refresh();
+    return result;
+  };
   async function ready() {
     try {
       const csrf = document.querySelector('meta[name="fgo-csrf"]').content;

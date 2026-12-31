@@ -137,9 +137,11 @@ def scan(review, data, signing, prepared, probes=()):
 
 
 def test_authorization_is_exactly_fourteen_reviewed_page_paths(reviewer):
-    assert len(reviewer.AUTHORIZED_PAGES) == 14
+    assert len(reviewer.AUTHORIZED_PAGES) == 21
     assert "fgo_local_exporter/ui/captcha-frame.html" in reviewer.AUTHORIZED_PAGES
     assert "fgo_local_exporter/ui/captcha-frame.js" in reviewer.AUTHORIZED_PAGES
+    assert "fgo_local_exporter/ui/career/inline-poster.js" in reviewer.AUTHORIZED_PAGES
+    assert "fgo_local_exporter/ui/career/draws-stats.js" in reviewer.AUTHORIZED_PAGES
     allowed = {reviewer.APP_ARCHIVE + "!/" + name for name in reviewer.AUTHORIZED_PAGES}
     assert not reviewer._name_allowed(
         "fgo_local_exporter/ui/app.js",

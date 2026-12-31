@@ -18,7 +18,9 @@ REQUIRED_MODULES = (
     "fgo_local_exporter/resource_catalog.pyc",
     "fgo_stat_core/features/capture_import/fields.pyc",
     "fgo_stat_core/features/report/calculator.pyc",
+    "fgo_stat_core/features/report/career.pyc",
     "fgo_stat_core/features/report/finale_raid.pyc",
+    "fgo_stat_core/features/report/grand_duel.pyc",
 )
 
 

@@ -320,6 +320,34 @@ class DesktopBridge:
         )
 
     @_safe
+    def save_poster(self, value, filename):
+        self._ready_session()
+        if (
+            not isinstance(value, str)
+            or len(value) > 28 * 1024 * 1024
+            or not value.startswith(("data:image/png;base64,", "data:image/jpeg;base64,"))
+            or not isinstance(filename, str)
+            or not re.fullmatch(
+                r"fgo-(?:cn|jp)-(?:poster|draws)-[a-z0-9-]{1,24}\.(?:png|jpg)", filename
+            )
+        ):
+            raise ExportError("IMAGE_DATA_INVALID")
+        raw = base64.b64decode(value.split(",", 1)[1], validate=True)
+        is_png = filename.endswith(".png")
+        with Image.open(io.BytesIO(raw)) as image:
+            if (
+                image.format != ("PNG" if is_png else "JPEG")
+                or not 300 <= image.width <= 3200
+                or not 100 <= image.height <= 28000
+                or image.width * image.height > 50_000_000
+            ):
+                raise ExportError("IMAGE_DATA_INVALID")
+            image.verify()
+        ext = ".png" if is_png else ".jpg"
+        label = "统计长图 (*.png)" if is_png else "统计图片 (*.jpg)"
+        return self._save(raw, filename[:-4] + "-" + secrets.token_hex(3) + ext, label)
+
+    @_safe
     def open_folder(self):
         if self._last_folder is None:
             raise ExportError("EXPORT_NOT_SAVED")

@@ -220,6 +220,27 @@ class MobileRuntime:
             image.verify()
         return raw
 
+    def poster_bytes(self, value):
+        self._ready()
+        if (
+            not isinstance(value, str)
+            or len(value) > 28 * 1024 * 1024
+            or not value.startswith(("data:image/png;base64,", "data:image/jpeg;base64,"))
+            or not re.fullmatch(r"[A-Za-z0-9+/=]+", value.split(",", 1)[1])
+        ):
+            raise ExportError("IMAGE_DATA_INVALID")
+        raw = base64.b64decode(value.split(",", 1)[1], validate=True)
+        with Image.open(io.BytesIO(raw)) as image:
+            if (
+                image.format not in {"PNG", "JPEG"}
+                or not 300 <= image.width <= 3200
+                or not 100 <= image.height <= 28000
+                or image.width * image.height > 50_000_000
+            ):
+                raise ExportError("IMAGE_DATA_INVALID")
+            image.verify()
+        return raw
+
     def clear(self):
         if self._session is not None:
             self._session.clear()

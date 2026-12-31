@@ -30,6 +30,7 @@ class DesktopReportBuilder(ReportBuilder):
         self.config = config
         self._packaged_revision = packaged_revision
         self._master = {}
+        self._career_costs = None
         self._master_lock = threading.Lock()
         self._revision = self.revision()
 

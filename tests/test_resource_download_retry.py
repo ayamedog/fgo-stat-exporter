@@ -138,30 +138,103 @@ def test_non_retryable_http_error_falls_back_to_upstream_once(monkeypatch):
         [
             urllib.error.HTTPError(URL, 404, "", {}, None),
             urllib.error.HTTPError(URL, 404, "", {}, None),
+            urllib.error.HTTPError(URL, 404, "", {}, None),
         ]
     )
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
-        PublicResourceClient().get(URL, 10)
-    assert len(opener.requests) == 2
-    assert opener.requests[0].full_url.startswith("https://data.chaldea.center/")
-    assert opener.requests[1].full_url == URL
+        PublicResourceClient().get(URL, 10, progress=lambda _n: None)
+    assert len(opener.requests) == 3
+    assert opener.requests[0].full_url == "https://data-cn.chaldea.center/items.json"
+    assert opener.requests[1].full_url == "https://data.chaldea.center/items.json"
+    assert opener.requests[2].full_url == URL
+
+
+def test_atlas_api_prefers_cn_mirror_and_falls_back_to_upstream(monkeypatch):
+    from fgo_local_exporter.resource_catalog import validate_url
+
+    atlas_url = "https://api.atlasacademy.io/repo/CN/master/mstGacha.json"
+    opener = Opener(
+        [
+            urllib.error.HTTPError(atlas_url, 502, "", {}, None),
+            Response(b"[]", headers={"Content-Length": "2"}),
+        ]
+    )
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
+    monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
+    client = PublicResourceClient()
+    assert client.get(atlas_url, 10, progress=lambda _n: None) == b"[]"
+    assert opener.requests[0].full_url == "https://api.atlas.chaldea.center/repo/CN/master/mstGacha.json"
+    assert opener.requests[1].full_url == atlas_url
+    # 胜出后记住海外节点，下次请求直接首选胜出节点不再重复踩坏节点。
+    assert client._ordered_candidates(atlas_url)[0] == atlas_url
+    with pytest.raises(ExportError, match="RESOURCE_MANIFEST_INVALID"):
+        validate_url("https://api.atlas.chaldea.center/repo/CN/master/other.json")
+
+
+def test_small_probe_races_fallback_and_remembers_winner(monkeypatch):
+    import time as _time
+
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    monkeypatch.setattr("fgo_local_exporter.resource_catalog._RACE_DELAY", 0.05)
+
+    class RacingOpener:
+        def open(self, request, **_kwargs):
+            if "data-cn.chaldea.center" in request.full_url:
+                _time.sleep(0.5)
+                raise TimeoutError("cn blackhole")
+            return Response(b'{"ok":1}', headers={"Content-Length": "8"})
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_a: RacingOpener())
+    client = PublicResourceClient()
+    t0 = _time.monotonic()
+    raw = client.get(URL, 1024)
+    elapsed = _time.monotonic() - t0
+    assert raw == b'{"ok":1}'
+    assert elapsed < 0.35
+    assert client._ordered_candidates(URL)[0].startswith("https://data.chaldea.center/")
+
+
+def test_slow_trickle_respects_total_timeout(monkeypatch):
+    import time as _time
+
+    class SlowResp(io.BytesIO):
+        status = 200
+        headers = {"Content-Length": "100"}
+
+        def read(self, _size=-1):
+            _time.sleep(0.06)
+            return b"a"
+
+    class SlowOpener:
+        def open(self, _request, **_kwargs):
+            return SlowResp()
+
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_a: SlowOpener())
+    monkeypatch.setattr("fgo_local_exporter.resource_catalog._SMALL_TOTAL_TIMEOUT", 0.12)
+    monkeypatch.setattr("fgo_local_exporter.resource_catalog._RACE_DELAY", 0)
+    t0 = _time.monotonic()
+    with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
+        PublicResourceClient().get(URL, 100, progress=lambda _n: None)
+    assert _time.monotonic() - t0 < 1.0
 
 
 def test_retries_are_bounded(monkeypatch):
-    opener = Opener([TimeoutError()] * 6)
+    opener = Opener([TimeoutError()] * 3)
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
     with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
-        PublicResourceClient().get(URL, 10)
-    assert len(opener.requests) == 6
+        PublicResourceClient().get(URL, 10, progress=lambda _n: None)
+    assert len(opener.requests) == 3
 
 
 def test_system_proxy_used_first_and_falls_back_to_direct(monkeypatch):
     seen_proxies = []
-    proxy_opener = Opener([TimeoutError(), TimeoutError(), TimeoutError()])
+    proxy_opener = Opener([TimeoutError()])
     direct_opener = Opener([Response(b"ok", headers={"Content-Length": "2"})])
     openers = iter([proxy_opener, direct_opener])
 
@@ -175,7 +248,7 @@ def test_system_proxy_used_first_and_falls_back_to_direct(monkeypatch):
     )
     monkeypatch.setattr("urllib.request.build_opener", fake_build_opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10) == b"ok"
+    assert PublicResourceClient().get(URL, 10, progress=lambda _n: None) == b"ok"
     assert seen_proxies == [
         {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
         {},

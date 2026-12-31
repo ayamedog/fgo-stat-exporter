@@ -25,6 +25,43 @@ _FILES = {
     "gacha-records.js": "text/javascript",
     "gacha-records.css": "text/css",
 }
+_CAREER_FILES = {
+    "peers.js": "text/javascript; charset=utf-8",
+    "poster.js": "text/javascript; charset=utf-8",
+    "treasure.js": "text/javascript; charset=utf-8",
+    "inline-poster.js": "text/javascript; charset=utf-8",
+    "draws-stats.js": "text/javascript; charset=utf-8",
+    "inline-poster.css": "text/css; charset=utf-8",
+    "draws-stats.css": "text/css; charset=utf-8",
+    "gacha-pickups-cn.json": "application/json; charset=utf-8",
+    "gacha-pickups-jp.json": "application/json; charset=utf-8",
+    "chaldea.webp": "image/webp",
+    "sky.webp": "image/webp",
+    "spark.webp": "image/webp",
+    "star.webp": "image/webp",
+    "stars.webp": "image/webp",
+    "summon.webp": "image/webp",
+    "gate.webp": "image/webp",
+    "atelier.webp": "image/webp",
+    "vault.webp": "image/webp",
+    "grove.webp": "image/webp",
+    "map.webp": "image/webp",
+    "arena.webp": "image/webp",
+    "shore.webp": "image/webp",
+    "gallery-a-olga.webp": "image/webp",
+    "gallery-a-saber.webp": "image/webp",
+    "gallery-a-ruler.webp": "image/webp",
+    "gallery-a-berserker.webp": "image/webp",
+    "story-banner-cn.webp": "image/webp",
+    "story-banner-jp.webp": "image/webp",
+    "treasure-gold.webp": "image/webp",
+    "treasure-silver.webp": "image/webp",
+    "treasure-bronze.webp": "image/webp",
+    "treasure-light.webp": "image/webp",
+    "saint-quartz.webp": "image/webp",
+    "grail.webp": "image/webp",
+    "fortune-sea.webp": "image/webp",
+}
 
 
 def create_app(
@@ -166,6 +203,31 @@ def create_app(
         return Response(
             (_STATIC / name).read_bytes(), content_type=_FILES[name] + "; charset=utf-8"
         )
+
+    @app.get("/career/fonts/<name>")
+    def career_font(name):
+        if name == "MaShanZheng-Regular.woff2":
+            path = _STATIC / "career" / "fonts" / name
+            if path.is_file():
+                return Response(path.read_bytes(), content_type="font/woff2")
+        elif name in {"FGO-Main-Font.woff2", "FGO-Main-Font.otf"}:
+            settings = getattr(store.builder, "config", config)
+            native = getattr(settings, "native_ui_dir", None)
+            if native is not None:
+                otf = Path(native) / "font" / "FGO-Main-Font.otf"
+                if otf.is_file():
+                    return Response(otf.read_bytes(), content_type="font/otf")
+        return reply({"error": "NOT_FOUND"}, 404)
+
+    @app.get("/career/<name>")
+    def career_file(name):
+        ctype = _CAREER_FILES.get(name)
+        if not ctype:
+            return reply({"error": "NOT_FOUND"}, 404)
+        path = _STATIC / "career" / name
+        if not path.is_file():
+            return reply({"error": "NOT_FOUND"}, 404)
+        return Response(path.read_bytes(), content_type=ctype)
 
     @app.get("/captcha-frame.html")
     def captcha_frame():
@@ -343,6 +405,46 @@ def create_app(
         if set(request.args) != {"generation"} or not re.fullmatch(r"[0-9]{1,12}", generation):
             raise ExportError("DETAILS_QUERY_INVALID")
         return Response(g.visitor.detail_image(int(generation), gacha_id), content_type="image/png")
+
+    @app.post("/api/career")
+    @app.post("/api/career/status")
+    def career():
+        generation = json_body({"generation"})["generation"]
+        if type(generation) is not int:
+            raise ExportError("REQUEST_INVALID")
+        data = g.visitor.career(generation)
+        return reply({"career": data})
+
+    @app.get("/api/career/asset/<name>")
+    def career_asset(name):
+        if not re.fullmatch(r"[a-z0-9-]+\.png", name):
+            return reply({"error": "NOT_FOUND"}, 404)
+        return Response(g.visitor.career_asset(name), content_type="image/png")
+
+    @app.get("/api/career/grand-panel.png")
+    def career_grand_panel():
+        return Response(g.visitor.career_grand_panel(), content_type="image/png")
+
+    @app.get("/api/gachas/draws")
+    def gacha_draws():
+        if request.args:
+            raise ExportError("DETAILS_QUERY_INVALID")
+        data, generation = g.visitor.gacha_draws()
+        return reply({**data, "generation": generation})
+
+    @app.get("/api/gachas/face/<int:svt_id>.png")
+    def gacha_face(svt_id):
+        generation = request.args.get("generation", "")
+        if set(request.args) != {"generation"} or not re.fullmatch(r"[0-9]{1,12}", generation):
+            raise ExportError("DETAILS_QUERY_INVALID")
+        return Response(g.visitor.gacha_face(int(generation), svt_id), content_type="image/png")
+
+    @app.get("/api/account/friend-code")
+    def account_friend_code():
+        if request.args:
+            raise ExportError("REQUEST_INVALID")
+        code, generation = g.visitor.friend_code()
+        return reply({"friend_code": code, "generation": generation})
 
     @app.get("/api/export")
     def export():

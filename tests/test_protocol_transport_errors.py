@@ -114,3 +114,79 @@ def test_chunked_read_enforces_deadline_and_cancellation():
 
     with pytest.raises(ExportError, match="^REMOTE_TIMEOUT$"):
         client._request(url, {}, deadline_seconds=-1)
+
+
+def test_qr_poll_survives_background_network_drop_and_statistics_retries(monkeypatch):
+    import threading
+
+    from fgo_local_exporter.login_session import LoginSession
+
+    poll_outcomes = [
+        ExportError("REMOTE_REQUEST_FAILED"),
+        ExportError("REMOTE_TIMEOUT"),
+        ("authorized", {"uid": "1001", "access_key": "synthetic-key"}),
+    ]
+    stat_calls = 0
+
+    class FakeClient:
+        def __init__(self, _profile, _server):
+            pass
+
+        def generate(self):
+            return "synthetic-ticket", "https://example.invalid/qr"
+
+        def poll(self, _ticket):
+            nxt = poll_outcomes.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        def statistics(self, _user, _progress, _cancelled):
+            nonlocal stat_calls
+            stat_calls += 1
+            if stat_calls == 1:
+                raise ExportError("REMOTE_REQUEST_FAILED")
+            return b'{"ok":true}', {"name": "Test"}, b'{"ok":true}'
+
+    monkeypatch.setattr("fgo_local_exporter.login_session.GameClient", FakeClient)
+    session = LoginSession(GameProfile("2.129.0", {}, "x" * 32, "y" * 50, "z" * 32))
+    cancel = threading.Event()
+    monkeypatch.setattr(cancel, "wait", lambda _t=None: False)
+    session.generation = 1
+    session.phase = "generating"
+    session.server = "ios"
+    session._run(1, cancel, "ios")
+
+    assert session.phase == "complete"
+    assert session.error == ""
+    assert stat_calls == 2
+    assert session.export == b'{"ok":true}'
+    session.clear()
+
+
+def test_qr_poll_fails_fast_on_non_transient_error(monkeypatch):
+    import threading
+
+    from fgo_local_exporter.login_session import LoginSession
+
+    class FakeClient:
+        def __init__(self, _profile, _server):
+            pass
+
+        def generate(self):
+            return "synthetic-ticket", "https://example.invalid/qr"
+
+        def poll(self, _ticket):
+            raise ExportError("SDK_QR_POLL_FAILED")
+
+    monkeypatch.setattr("fgo_local_exporter.login_session.GameClient", FakeClient)
+    session = LoginSession(GameProfile("2.129.0", {}, "x" * 32, "y" * 50, "z" * 32))
+    cancel = threading.Event()
+    session.generation = 1
+    session.phase = "generating"
+    session.server = "ios"
+    session._run(1, cancel, "ios")
+
+    assert session.phase == "error"
+    assert session.error == "SDK_QR_POLL_FAILED"
+    session.clear()

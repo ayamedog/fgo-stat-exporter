@@ -23,7 +23,7 @@ def raid_icon(native_dir: Path | None, class_id: int) -> bytes | None:
     """账号区和长图只取内置且已核验的八个职阶图标。"""
     from fgo_stat_core.features.report.finale_raid import PILLAR_CLASS_IDS
 
-    if native_dir is None or class_id not in PILLAR_CLASS_IDS:
+    if native_dir is None or class_id not in (PILLAR_CLASS_IDS | {1004, 1005}):
         return None
     name = f"native/class3_{class_id}.png"
     path = native_dir / name

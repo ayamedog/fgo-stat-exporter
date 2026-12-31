@@ -345,33 +345,39 @@ class GameClient:
             + ([(proxy_opener, True)] if proxy_opener is not None else [])
         )
         last_error: BaseException | None = None
-        for index, (opener, is_proxy) in enumerate(attempts):
-            try:
-                body = self._open_request(
-                    opener,
-                    self._build_request(url, fields),
-                    deadline_seconds=deadline_seconds,
-                    cancelled=cancelled,
-                )
-                if is_proxy:
-                    self._prefer_proxy = True
-                elif self._prefer_proxy:
-                    self._prefer_proxy = False
-                return body
-            except ExportError:
-                raise
-            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as err:
-                code = self._classify_transport_error(err)
-                if code.startswith("REMOTE_HTTP_") or code == "REMOTE_TLS_VERIFY_FAILED":
+        for round_idx in range(2):
+            for index, (opener, is_proxy) in enumerate(attempts):
+                try:
+                    body = self._open_request(
+                        opener,
+                        self._build_request(url, fields),
+                        deadline_seconds=deadline_seconds,
+                        cancelled=cancelled,
+                    )
+                    if is_proxy:
+                        self._prefer_proxy = True
+                    elif self._prefer_proxy:
+                        self._prefer_proxy = False
+                    return body
+                except ExportError:
+                    raise
+                except (
+                    urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError,
+                ) as err:
+                    code = self._classify_transport_error(err)
+                    if code.startswith("REMOTE_HTTP_") or code == "REMOTE_TLS_VERIFY_FAILED":
+                        raise ExportError(code) from None
+                    if cancelled is not None and cancelled():
+                        raise ExportError("CANCELLED") from None
+                    last_error = err
+                    if index + 1 < len(attempts):
+                        continue
+                    if round_idx == 0 and code == "REMOTE_REQUEST_FAILED":
+                        time.sleep(0.6)
+                        break
                     raise ExportError(code) from None
-                if cancelled is not None and cancelled():
-                    raise ExportError("CANCELLED") from None
-                last_error = err
-                if index + 1 < len(attempts):
-                    continue
-                raise ExportError(code) from None
-            except Exception:
-                raise ExportError("REMOTE_REQUEST_FAILED") from None
+                except Exception:
+                    raise ExportError("REMOTE_REQUEST_FAILED") from None
         raise ExportError(
             self._classify_transport_error(last_error)
             if last_error is not None

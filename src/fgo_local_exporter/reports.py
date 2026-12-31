@@ -69,6 +69,7 @@ class ReportBuilder:
         if importlib.util.find_spec("fgo_stat_core") is None:
             raise ExportError("REPORT_NOT_CONFIGURED")
         self._master = {}
+        self._career_costs = None
         self._master_lock = threading.Lock()
         self._revision = self.revision()
 
@@ -93,6 +94,238 @@ class ReportBuilder:
                     self.config.data_dir, directory, region=region
                 )
             return self._master[region]
+
+    def career_costs(self):
+        from fgo_stat_core.infrastructure.career_costs import load_career_costs
+
+        with self._master_lock:
+            if self._career_costs is None:
+                self._career_costs = load_career_costs(self.config.data_dir)
+            return self._career_costs
+
+    def career_data(self, raw):
+        from fgo_stat_core.features.capture_import.parser import parse_capture
+        from fgo_stat_core.features.report.calculator import build_report
+        from fgo_stat_core.features.report.career import build_career
+        from fgo_stat_core.infrastructure.career_assets import career_asset_specs
+        from fgo_stat_core.infrastructure.report_assets import plan_report_assets
+
+        try:
+            if self.revision() != self._revision:
+                raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
+            snapshot = parse_capture(
+                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+            )
+            master = self.master(snapshot.region)
+            report = build_report(
+                snapshot,
+                master,
+                generated_at=int(time.time()),
+                show_friend_code=False,
+                show_support=True,
+            )
+            data = build_career(
+                snapshot, master, report, self.career_costs(), include_supports=True
+            )
+            specs = career_asset_specs(self.config.data_dir, data)
+            spec_map = {spec.filename: spec for spec in specs}
+            data["assets"] = {
+                spec.filename: {"url": f"/api/career/asset/{spec.filename}"}
+                for spec in specs
+            }
+            grand_png = b""
+            if (
+                self.config.native_ui_dir is not None
+                and report.grand_supports
+                and report.grand_supports.value
+            ):
+                try:
+                    from fgo_stat_core.infrastructure.native_support_render import (
+                        render_native_blocks,
+                    )
+
+                    grand_report = report.model_copy(update={"supports": None})
+                    grand_specs = [
+                        spec
+                        for spec in plan_report_assets(
+                            grand_report, self.config.data_dir, native_support=True
+                        )
+                        if spec.filename.startswith(("narrow-", "equip-"))
+                    ]
+                    if grand_specs:
+                        asyncio.run(
+                            _prepare_images(
+                                grand_specs,
+                                self.config.asset_dir,
+                                threading.Event(),
+                                lambda *_a: None,
+                                timeout=20,
+                            )
+                        )
+                    _, native_assets = render_native_blocks(
+                        grand_report,
+                        self.config.asset_dir,
+                        self.config.native_ui_dir,
+                        **(
+                            {"header_font": self.config.header_font}
+                            if self.config.header_font
+                            else {}
+                        ),
+                        **(
+                            {"regular_font": self.config.regular_font}
+                            if self.config.regular_font
+                            else {}
+                        ),
+                    )
+                    if native_assets:
+                        grand_png = next(iter(native_assets.values()))
+                        data["grand_panel_url"] = "/api/career/grand-panel.png"
+                except Exception:
+                    grand_png = b""
+            return data, spec_map, grand_png
+        except ExportError:
+            raise
+        except Exception as error:
+            code = getattr(error, "code", "")
+            if isinstance(code, str) and (
+                code.startswith(("STAT_FIELD_", "MASTER_"))
+                or code in {"REPORT_DATA_INVALID", "REPORT_INPUT_LIMIT"}
+            ):
+                raise ExportError(code) from None
+            raise ExportError("REPORT_BUILD_FAILED") from None
+
+    def career_asset(self, spec):
+        from fgo_stat_core.infrastructure.public_download import PublicImageDownloader
+        from fgo_stat_core.infrastructure.report_assets import fetch_report_assets
+
+        path = self.config.asset_dir / spec.filename
+        if path.is_symlink() or path.resolve().parent != self.config.asset_dir.resolve():
+            raise ExportError("REPORT_RESOURCE_INVALID")
+        if not path.is_file():
+            async def prepare():
+                async with asyncio.timeout(15), PublicImageDownloader(timeout=12) as source:
+                    await fetch_report_assets((spec,), self.config.asset_dir, source)
+
+            try:
+                asyncio.run(prepare())
+            except Exception:
+                raise ExportError("REPORT_IMAGE_MISSING") from None
+        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ExportError("REPORT_IMAGE_MISSING")
+        return path.read_bytes()
+
+    def gacha_draws(self, raw):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from fgo_stat_core.features.capture_import.parser import parse_capture
+        from fgo_stat_core.features.report.gacha_records import build_gacha_history
+
+        try:
+            if self.revision() != self._revision:
+                raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
+            snapshot = parse_capture(
+                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+            )
+            master = self.master(snapshot.region)
+            history = build_gacha_history(snapshot, master)
+        except ExportError:
+            raise
+        except Exception as error:
+            code = getattr(error, "code", "")
+            if isinstance(code, str) and (
+                code.startswith(("STAT_FIELD_", "MASTER_"))
+                or code in {"DETAILS_LIMIT", "DETAILS_DATA_INVALID"}
+            ):
+                raise ExportError(code) from None
+            raise ExportError("DETAILS_DATA_INVALID") from None
+        tz = ZoneInfo("Asia/Tokyo" if snapshot.region == "JP" else "Asia/Shanghai")
+        as_of_year = datetime.fromtimestamp(snapshot.captured_at, tz).year
+        games = snapshot.tables.get("userGame", ())
+        master_name = games[0]["name"] if games and isinstance(games[0].get("name"), str) else ""
+        has_collection = "userSvtCollection" in snapshot.tables
+        held_np = {}
+        for tbl in ("userSvt", "userSvtStorage"):
+            for card in snapshot.tables.get(tbl, ()):
+                sid = card.get("svtId")
+                if type(sid) is not int or sid <= 0:
+                    continue
+                td = card.get("treasureDeviceLv1")
+                held_np[sid] = held_np.get(sid, 0) + (td if type(td) is int and td > 0 else 1)
+        copies = {}
+        for row in snapshot.tables.get("userSvtCollection", ()):
+            sid = row.get("svtId")
+            if type(sid) is not int or sid <= 0:
+                continue
+            held = held_np.get(sid, 0)
+            if row.get("status") != 2:
+                copies[sid] = held
+                continue
+            cands = [1, held]
+            for key in ("totalGetNum", "getNum", "treasureDeviceLv1"):
+                val = row.get(key)
+                if type(val) is int and val > 0:
+                    cands.append(val)
+            copies[sid] = max(cands)
+        for sid, held in held_np.items():
+            if held > copies.get(sid, 0):
+                copies[sid] = held
+        servants = {
+            str(sid): {
+                "name": svt.name,
+                "class_id": svt.class_id or 0,
+                "limited": bool(svt.obtains and "limited" in svt.obtains),
+                "copies": copies.get(sid, 0) if has_collection else None,
+            }
+            for sid, svt in master.servants.items()
+            if svt.rarity == 5 and svt.playable
+        }
+        records = [
+            {
+                "id": r.gacha_id,
+                "name": r.name,
+                "kind": r.kind,
+                "pulls": r.pulls,
+                "opened_at": r.opened_at,
+                "closed_at": r.closed_at,
+                "image_id": r.image_id,
+            }
+            for r in history.records
+        ]
+        return {
+            "region": history.region,
+            "as_of_year": as_of_year,
+            "master_name": master_name,
+            "available": history.available,
+            "records": records,
+            "servants": servants,
+        }
+
+    def gacha_face_image(self, svt_id):
+        from fgo_stat_core.infrastructure.public_download import PublicImageDownloader
+        from fgo_stat_core.infrastructure.report_assets import AssetSpec, fetch_report_assets
+
+        name = f"face-{svt_id}.png"
+        path = self.config.asset_dir / name
+        if path.is_symlink() or path.resolve().parent != self.config.asset_dir.resolve():
+            raise ExportError("REPORT_RESOURCE_INVALID")
+        if not path.is_file():
+            spec = AssetSpec(
+                name,
+                f"https://static.atlasacademy.io/JP/Faces/f_{svt_id}0.png",
+            )
+
+            async def prepare():
+                async with asyncio.timeout(15), PublicImageDownloader(timeout=12) as source:
+                    await fetch_report_assets((spec,), self.config.asset_dir, source)
+
+            try:
+                asyncio.run(prepare())
+            except Exception:
+                raise ExportError("DETAILS_IMAGE_UNAVAILABLE") from None
+        if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+            raise ExportError("DETAILS_IMAGE_UNAVAILABLE")
+        return path.read_bytes()
 
     def gacha_history(self, raw):
         from fgo_stat_core.features.capture_import.parser import parse_capture

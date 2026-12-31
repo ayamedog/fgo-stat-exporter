@@ -117,6 +117,12 @@ class LocalSession(LoginSession):
         self.details = None
         self.details_bytes = 0
         self.details_revision = ""
+        self.career_payload = None
+        self.career_specs = {}
+        self.career_grand_png = b""
+        self.career_revision = ""
+        self.draws_payload = None
+        self.draws_revision = ""
         self.report_version = ""
         self.report_phase, self.report_error = ("idle", "")
         self.report_progress = {}
@@ -137,6 +143,12 @@ class LocalSession(LoginSession):
             self.details = None
             self.details_bytes = 0
             self.details_revision = ""
+            self.career_payload = None
+            self.career_specs = {}
+            self.career_grand_png = b""
+            self.career_revision = ""
+            self.draws_payload = None
+            self.draws_revision = ""
             self.report_version = ""
             self.report_phase, self.report_error = ("idle", "")
             self.report_progress = {}
@@ -168,7 +180,7 @@ class LocalSession(LoginSession):
             if self.details is not None and self.details_revision == revision:
                 return self.details, self.generation
             raw, generation = self.export, self.generation
-        if not self.store.details_slots.acquire(blocking=False):
+        if not self.store.details_slots.acquire(timeout=10):
             raise ExportError("LOCAL_BUSY")
         try:
             details = builder.gacha_history(raw)
@@ -192,7 +204,7 @@ class LocalSession(LoginSession):
         details, current = self.gacha_history()
         if generation != current:
             raise ExportError("STATISTICS_NOT_READY")
-        if not self.store.image_slots.acquire(blocking=False):
+        if not self.store.image_slots.acquire(timeout=10):
             raise ExportError("LOCAL_BUSY")
         try:
             builder = self.store.builder
@@ -210,6 +222,99 @@ class LocalSession(LoginSession):
             return image
         finally:
             self.store.image_slots.release()
+
+    def career(self, generation):
+        builder = self.store.builder
+        if builder is None:
+            raise ExportError("REPORT_NOT_CONFIGURED")
+        revision = builder.revision()
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete" or generation != self.generation:
+                raise ExportError("STATISTICS_NOT_READY")
+            if self.career_payload is not None and self.career_revision == revision:
+                return self.career_payload
+            raw = self.export
+        data, specs, grand_png = builder.career_data(raw)
+        with self.lock:
+            self.state()
+            if generation != self.generation or not self.export:
+                raise ExportError("STATISTICS_NOT_READY")
+            if builder is not self.store.builder or revision != builder.revision():
+                raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
+            self.career_payload = data
+            self.career_specs = specs
+            self.career_grand_png = grand_png
+            self.career_revision = revision
+            return data
+
+    def career_asset(self, name):
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete":
+                raise ExportError("STATISTICS_NOT_READY")
+            spec = self.career_specs.get(name)
+            builder = self.store.builder
+        if spec is None or builder is None:
+            raise ExportError("REPORT_IMAGE_MISSING")
+        return builder.career_asset(spec)
+
+    def career_grand_panel(self):
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete" or not self.career_grand_png:
+                raise ExportError("REPORT_IMAGE_MISSING")
+            return self.career_grand_png
+
+    def gacha_draws(self):
+        builder = self.store.builder
+        if builder is None:
+            raise ExportError("REPORT_NOT_CONFIGURED")
+        revision = builder.revision()
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete":
+                raise ExportError("STATISTICS_NOT_READY")
+            if self.draws_payload is not None and self.draws_revision == revision:
+                return self.draws_payload, self.generation
+            raw, generation = self.export, self.generation
+        data = builder.gacha_draws(raw)
+        with self.lock:
+            self.state()
+            if generation != self.generation or not self.export:
+                raise ExportError("STATISTICS_NOT_READY")
+            if builder is not self.store.builder or revision != builder.revision():
+                raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
+            self.draws_payload = data
+            self.draws_revision = revision
+            return data, generation
+
+    def gacha_face(self, generation, svt_id):
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete" or generation != self.generation:
+                raise ExportError("STATISTICS_NOT_READY")
+            builder = self.store.builder
+        if builder is None:
+            raise ExportError("REPORT_NOT_CONFIGURED")
+        return builder.gacha_face_image(svt_id)
+
+    def friend_code(self):
+        with self.lock:
+            self.state()
+            if not self.export or self.phase != "complete":
+                raise ExportError("STATISTICS_NOT_READY")
+            try:
+                games = (
+                    (json.loads(self.export).get("cache") or {})
+                    .get("replaced", {})
+                    .get("userGame")
+                    or []
+                )
+                code = str(games[0].get("friendCode") or "") if games else ""
+            except Exception:
+                code = ""
+            return code, self.generation
 
     def state(self):
         with self.lock:
@@ -685,7 +790,7 @@ class LocalStore:
         self.import_slots = threading.BoundedSemaphore(2)
         self.report_slot = threading.BoundedSemaphore(1)
         self.details_slots = threading.BoundedSemaphore(2)
-        self.image_slots = threading.BoundedSemaphore(2)
+        self.image_slots = threading.BoundedSemaphore(4)
         self.report_queue = threading.BoundedSemaphore(3)
         self.stop = threading.Event()
 

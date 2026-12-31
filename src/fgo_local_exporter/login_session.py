@@ -143,7 +143,17 @@ class LoginSession:
                 self.expires = time.monotonic() + 180
             del value, qr, buffer
             while not cancelled() and time.monotonic() < self.expires:
-                phase, user = client.poll(ticket)
+                try:
+                    phase, user = client.poll(ticket)
+                except ExportError as poll_error:
+                    # 安卓切去 B 站扫码时系统可能短暂冻结后台网络，有效期内等待重试。
+                    if (
+                        poll_error.code in {"REMOTE_REQUEST_FAILED", "REMOTE_TIMEOUT"}
+                        and time.monotonic() < self.expires
+                    ):
+                        cancel.wait(2)
+                        continue
+                    raise
                 if cancelled():
                     return
                 if phase == "authorized":
@@ -153,7 +163,19 @@ class LoginSession:
                         self.auth = user
                         self.phase = "game_handoff"
                         self.svg = b""
-                    body, preview, original = client.statistics(user, progress, cancelled)
+                    for stat_attempt in range(3):
+                        try:
+                            body, preview, original = client.statistics(user, progress, cancelled)
+                            break
+                        except ExportError as stat_error:
+                            if (
+                                stat_attempt < 2
+                                and stat_error.code in {"REMOTE_REQUEST_FAILED", "REMOTE_TIMEOUT"}
+                                and not cancelled()
+                            ):
+                                cancel.wait(1.5)
+                                continue
+                            raise
                     with self.lock:
                         if cancelled():
                             return

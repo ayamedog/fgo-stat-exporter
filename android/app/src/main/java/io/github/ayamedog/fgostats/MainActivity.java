@@ -3,11 +3,22 @@ package io.github.ayamedog.fgostats;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.ConnectivityManager;
 import android.net.ProxyInfo;
 import android.net.Uri;
 import android.os.*;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.*;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.webkit.*;
 import com.chaquo.python.*;
@@ -41,12 +52,91 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void configureSystemBars() {
+        Window window = getWindow();
+        if (window == null) return;
+        int barColor = Color.parseColor("#F3F8FB");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController ctrl = window.getInsetsController();
+            if (ctrl != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(light, light);
+            }
+        } else {
+            window.setStatusBarColor(barColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                window.setNavigationBarColor(barColor);
+            }
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setSafeContent(View child) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#F3F8FB"));
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(child, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            view.setPadding(
+                insets.getSystemWindowInsetLeft(),
+                insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(),
+                insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+        configureSystemBars();
+        root.requestApplyInsets();
+    }
+
+    private LinearLayout createNoticeView(CharSequence text, boolean showSpinner) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.parseColor("#EDF4F8"));
+        int pad = Math.round(28 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, pad);
+        if (showSpinner) {
+            ProgressBar bar = new ProgressBar(this);
+            bar.setIndeterminate(true);
+            box.addView(bar);
+        }
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextSize(16);
+        label.setTextColor(Color.parseColor("#23495D"));
+        label.setGravity(Gravity.CENTER);
+        int topGap = Math.round(14 * getResources().getDisplayMetrics().density);
+        label.setPadding(0, showSpinner ? topGap : 0, 0, 0);
+        box.addView(label);
+        box.setTag(label);
+        return box;
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        TextView waiting = new TextView(this);
-        waiting.setText(R.string.preparing);
-        waiting.setTextSize(18); waiting.setPadding(32, 64, 32, 32);
-        setContentView(waiting);
+        LinearLayout splash = createNoticeView(getString(R.string.preparing), true);
+        TextView waiting = (TextView) splash.getTag();
+        setSafeContent(splash);
         worker.execute(() -> {
             String stage = "RESOURCE_PREPARE_FAILED";
             try {
@@ -79,10 +169,7 @@ public final class MainActivity extends Activity {
     private void openPage() {
         if (isFinishing() || isDestroyed()) return;
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            TextView message = new TextView(this);
-            message.setText(R.string.webview_update);
-            message.setTextSize(18); message.setPadding(32, 64, 32, 32);
-            setContentView(message); return;
+            setSafeContent(createNoticeView(getString(R.string.webview_update), false)); return;
         }
         web = new WebView(this);
         WebView.setWebContentsDebuggingEnabled(false);
@@ -120,9 +207,7 @@ public final class MainActivity extends Activity {
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 view.destroy();
-                TextView message = new TextView(MainActivity.this);
-                message.setText(R.string.page_stopped);
-                message.setTextSize(18); setContentView(message);
+                setSafeContent(createNoticeView(getString(R.string.page_stopped), false));
                 worker.execute(() -> runtime.callAttr("clear")); return true;
             }
         });
@@ -148,7 +233,7 @@ public final class MainActivity extends Activity {
                 worker.execute(() -> command(raw, reply));
             });
         }
-        setContentView(web); web.loadUrl(origin + "/");
+        setSafeContent(web); web.loadUrl(origin + "/");
     }
 
     @Override protected void onResume() {
@@ -199,6 +284,7 @@ public final class MainActivity extends Activity {
             JSONArray args = request.getJSONArray("args");
             switch (method) {
                 case "connect":
+                    syncAndroidProxy();
                     runtime.callAttr("connect", args.getString(0)); break;
                 case "status": {
                     JSONObject response = new JSONObject(runtime.callAttr("status").toString());
@@ -218,6 +304,13 @@ public final class MainActivity extends Activity {
                     if (!name.matches("fgo-(cn-(ios|android)|jp)-report(-[0-9]{2})?\\.jpg"))
                         throw new IllegalArgumentException();
                     byte[] bytes = runtime.callAttr("image_bytes", args.getString(0), args.getString(2)).toJava(byte[].class);
+                    saveGallery(bytes, name, id, reply); return;
+                }
+                case "save_poster": {
+                    String name = args.getString(1);
+                    if (!name.matches("fgo-(cn|jp)-(poster|draws)-[a-z0-9-]{1,24}\\.(png|jpg)"))
+                        throw new IllegalArgumentException();
+                    byte[] bytes = runtime.callAttr("poster_bytes", args.getString(0)).toJava(byte[].class);
                     saveGallery(bytes, name, id, reply); return;
                 }
                 default: throw new IllegalArgumentException();

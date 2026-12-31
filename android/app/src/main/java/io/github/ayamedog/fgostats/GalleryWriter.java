@@ -21,12 +21,15 @@ final class GalleryWriter {
 
     @SuppressWarnings("deprecation")
     static void save(Context context, byte[] bytes, String suggestedName) throws IOException {
+        boolean isPng = suggestedName.toLowerCase(Locale.ROOT).endsWith(".png");
+        String ext = isPng ? ".png" : ".jpg";
+        String mime = isPng ? "image/png" : "image/jpeg";
         String time = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
         String name = suggestedName.substring(0, suggestedName.length() - 4) + "-" + time
-            + "-" + UUID.randomUUID().toString().substring(0, 8) + ".jpg";
+            + "-" + UUID.randomUUID().toString().substring(0, 8) + ext;
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        values.put(MediaStore.Images.Media.MIME_TYPE, mime);
         values.put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis());
         File legacyFile = null;
         Uri item = null;
@@ -63,7 +66,7 @@ final class GalleryWriter {
                 if (context.getContentResolver().update(item, ready, null, null) != 1)
                     throw new IOException();
             } else {
-                MediaScannerConnection.scanFile(context, new String[] {legacyFile.getPath()}, new String[] {"image/jpeg"}, null);
+                MediaScannerConnection.scanFile(context, new String[] {legacyFile.getPath()}, new String[] {mime}, null);
             }
             completed = true;
         } finally {
