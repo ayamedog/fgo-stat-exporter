@@ -586,7 +586,7 @@ def test_public_download_bounds_and_redirects_are_enforced(monkeypatch):
 
     monkeypatch.setattr("urllib.request.build_opener", lambda *args: Client())
     with pytest.raises(ExportError, match="RESOURCE_SIZE_LIMIT"):
-        PublicResourceClient().get(DATA + "items.json", 4)
+        PublicResourceClient(source_mode="default").get(DATA + "items.json", 4)
 
 
 def test_catalog_ignores_arbitrary_urls_in_upstream_data():
@@ -598,3 +598,88 @@ def test_catalog_ignores_arbitrary_urls_in_upstream_data():
         for group in catalog.manifest["groups"].values()
         for f in group["files"]
     )
+
+
+def test_pickup_refresh_runs_even_with_no_master_change_and_master_failure(resources, monkeypatch):
+    from fgo_local_exporter import desktop_resources as desktop, pickup_updates as pickup
+
+    manager, upstream = resources
+    current = manager.current
+    version = manager.version
+    calls = []
+    original = {r: (pickup._BUNDLE / f"gacha-pickups-{r.lower()}.json").read_bytes() for r in ("CN", "JP")}
+
+    def publish(rev, region, key):
+        value = json.loads(original[region])
+        value["pools"][key] = [1, 203200]
+        value["meta"][key] = [1800000000, 1800100000, "人工无名池"]
+        original[region] = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+        specs, lookup = {}, {}
+        for reg, data in original.items():
+            sha = hashlib.sha256(data).hexdigest()
+            specs[reg] = {"sha256": sha, "bytes": len(data), "count": len(json.loads(data)["pools"])}
+            lookup[f"{sha[:20]}/gacha-pickups-{reg.lower()}.json"] = data
+        lookup["master-latest.json"] = json.dumps(
+            {"schema": "fgo_pickups.v1", "revision": rev, "files": specs}
+        ).encode()
+
+        def fetch(name, limit, *, stop):
+            calls.append(name)
+            return lookup[name]
+
+        upstream.get_pickup = fetch
+
+    publish(1, "CN", "88003641")
+    assert checked(manager) == []
+    assert manager.state()["result"] == "current" and manager.version == version
+    assert manager.current == current and manager.state()["pickup_status"] == "updated"
+    assert manager.pickups.snapshot()[1]["CN"]["pools"] == {"88003641": [1, 203200]}
+    assert len(calls) == 2 and calls[-1].endswith("-cn.json")
+    calls.clear()
+    assert checked(manager) == []
+    assert calls == ["master-latest.json"]
+    publish(2, "JP", "88003641")
+
+    def master_failed(*args, **kwargs):
+        raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+
+    monkeypatch.setattr(desktop, "discover_catalog", master_failed)
+    assert checked(manager) == []
+    assert manager.state()["error"] == "RESOURCE_DOWNLOAD_FAILED"
+    assert manager.state()["pickup_version"] == 2
+    assert manager.pickups.snapshot()[1]["JP"]["pools"] == {"88003641": [1, 203200]}
+    assert manager.version == version and manager.current == current
+
+    monkeypatch.undo()
+    upstream.get_pickup = master_failed
+    assert checked(manager) == []
+    assert manager.state()["phase"] == "ready"
+    assert manager.state()["pickup_status"] == "retained"
+    assert manager.state()["pickup_version"] == 2
+
+
+def test_full_site_mirror_excludes_only_unused_details_and_validates_parts(tmp_path):
+    upstream = SyntheticUpstream()
+    upstream.files["mappingData.3.json"] = upstream.files["mappingData.1.json"]
+    upstream.files["mappingData.1.json"] = {"skill_detail": {}, "td_detail": {}}
+    upstream.files["mappingData.2.json"] = {"entity_names": {}, "quest_names": {}}
+    upstream.refresh_cdn_index = lambda **kwargs: {
+        f"data/mappingData.{i}.json": "mirror" for i in (2, 3)
+    }
+    manager = ResourceManager(tmp_path)
+    manager.client = upstream
+    assert checked(manager)
+    assert DATA + "mappingData.1.json" not in upstream.requests
+    for n in (2, 3):
+        assert DATA + f"mappingData.{n}.json" in upstream.requests
+    for region in ("CN", "JP"):
+        master = load_report_master(
+            manager.current / "data", manager.current / ("atlas-" + region.lower()), region=region
+        )
+        assert master.region == region
+    upstream.refresh_cdn_index = lambda **kwargs: {}
+    manual = discover_catalog(upstream, threading.Event())
+    assert "mappingData.1.json" in {f["filename"] for f in manual.manifest["groups"]["data"]["files"]}
+    upstream.files.pop("mappingData.2.json")
+    with pytest.raises(ExportError, match="RESOURCE_CATALOG_INCOMPLETE"):
+        discover_catalog(upstream, threading.Event())

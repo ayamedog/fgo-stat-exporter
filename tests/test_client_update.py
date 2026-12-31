@@ -64,12 +64,12 @@ def test_default_cdn_immutable_blob_routing(monkeypatch):
             "files": {
                 "data/version.json": {
                     "blob": "data-version.0123456789abcdef.json",
-                    "sha256": "0" * 64,
+                    "sha256": "0123456789abcdef" + "0" * 48,
                     "bytes": 100,
                 },
                 "atlas/repo/CN/master/mstGacha.json": {
                     "blob": "cn-mstGacha.fedcba9876543210.json",
-                    "sha256": "f" * 64,
+                    "sha256": "fedcba9876543210" + "f" * 48,
                     "bytes": 200,
                 },
             },
@@ -92,6 +92,10 @@ def test_default_cdn_immutable_blob_routing(monkeypatch):
     # 验证不可变 blob URL 排在首位，且能通过 URL 白名单校验
     cands = client._ordered_candidates("https://api.atlasacademy.io/repo/CN/master/mstGacha.json")
     assert cands[0] == "https://yx5679.com/fgo-stats/master/blobs/cn-mstGacha.fedcba9876543210.json"
+    assert cands[1:] == (
+        "https://api.atlas.chaldea.center/repo/CN/master/mstGacha.json",
+        "https://api.atlasacademy.io/repo/CN/master/mstGacha.json",
+    )
     validate_url(cands[0])
     validate_url("https://stats.fate-go.top/master-latest.json")
 
@@ -153,3 +157,43 @@ def test_android_native_bridge_uses_numeric_message_id():
     assert "fgoNativeOpenDownload" in res_js and "fgoNativeOpenDownload" in mob_js
     # 移动端更新横幅为纵向 flex，必须重置 flex-basis 避免 260px 空白
     assert "flex:0 0 auto" in mob_css
+
+
+def test_cdn_miss_uses_only_the_original_upstream_after_failure(monkeypatch):
+    from fgo_local_exporter.errors import ExportError
+    import pytest
+
+    client = PublicResourceClient()
+    calls = []
+    url = "https://api.atlasacademy.io/repo/CN/master/mstGacha.json"
+    monkeypatch.setattr(client, "_build_openers", lambda: [])
+
+    def offline(candidate, *args, **kwargs):
+        calls.append(candidate)
+        raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+
+    monkeypatch.setattr(client, "_try_candidate", offline)
+    with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
+        client.get(url, 1024)
+    assert calls[0] == "https://stats.fate-go.top/master-latest.json"
+    assert set(calls[1:]) == {url, url.replace("api.atlasacademy.io", "api.atlas.chaldea.center")}
+    calls.clear()
+    blob = "https://yx5679.com/fgo-stats/master/blobs/cn.0123456789abcdef.json"
+    client._cdn_blob_map["atlas/repo/CN/master/mstGacha.json"] = blob
+    with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
+        client.get(url, 1024)
+    assert calls[0] == blob
+    assert set(calls[1:]) == {url, url.replace("api.atlasacademy.io", "api.atlas.chaldea.center")}
+    client.set_source_mode("default")
+    assert url in client._ordered_candidates(url)
+
+
+def test_default_resource_redirect_cannot_escape_after_an_intermediate_hop():
+    from fgo_local_exporter.resource_catalog import _redirect_allowed
+
+    for host in ("yx5679.com", "stats.fate-go.top"):
+        middle = f"https://{host}/some/redirect"
+        assert _redirect_allowed(f"https://{host}/master-latest.json", middle)
+        assert not _redirect_allowed(middle, "https://api.atlasacademy.io/info")
+        assert not _redirect_allowed(middle, "https://data.chaldea.center/version.json")
+        assert not _redirect_allowed(middle, f"http://{host}/data.json")

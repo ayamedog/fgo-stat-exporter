@@ -39,6 +39,7 @@ MODULES = (
     "sessions",
     "desktop_reports",
     "desktop_resources",
+    "pickup_updates",
     "resource_catalog",
     "client_update",
     "mobile",

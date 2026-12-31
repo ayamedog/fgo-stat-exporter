@@ -45,7 +45,7 @@
     note.textContent = "正在加载卡池图片…"; button.disabled = true;
     try {
       const response = await fetch(`/api/gachas/${record.gacha_id}/image?generation=${version}`, {
-        credentials:"same-origin", cache:"no-store", signal:controller.signal,
+        credentials:"same-origin", cache:"no-store", redirect:"error", signal:controller.signal,
         headers:{"X-FGO-CSRF":csrf}
       });
       if (!response.ok) throw new Error("IMAGE_UNAVAILABLE");

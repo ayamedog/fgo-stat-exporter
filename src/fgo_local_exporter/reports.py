@@ -229,7 +229,9 @@ class ReportBuilder:
         if not path.is_file():
             async def prepare():
                 async with asyncio.timeout(15), PublicImageDownloader(timeout=12) as source:
-                    await fetch_report_assets((spec,), self.config.asset_dir, source)
+                    await fetch_report_assets(
+                        (spec,), self.config.asset_dir, source, repair_cache=True
+                    )
 
             try:
                 asyncio.run(prepare())
@@ -296,7 +298,7 @@ class ReportBuilder:
                 result.append((title, png_bytes))
         return result
 
-    def gacha_draws(self, raw):
+    def gacha_draws(self, raw, *, additions=None):
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
@@ -358,13 +360,38 @@ class ReportBuilder:
                 "class_id": svt.class_id or 0,
                 "limited": bool(svt.obtains and "limited" in svt.obtains),
                 "story": bool(svt.obtains and "story" in svt.obtains),
+                "pending": svt.obtains is None,
                 "copies": copies.get(sid, 0) if has_collection else None,
             }
             for sid, svt in master.servants.items()
             if svt.rarity == 5 and svt.playable
         }
-        from fgo_stat_core.features.report.gacha_pickups import resolve_gacha_pickup_ids
+        # 新五星可能先于主字典出现在独立归属表。只取本区已验证的五星及账号实际持有数。
+        from fgo_local_exporter.pickup_updates import bundled_servants
 
+        delta = (additions or {}).get(history.region, {})
+        indexed = {**bundled_servants(history.region), **delta.get("svts", {})}
+        for key, info in indexed.items():
+            if key not in servants and int(key) not in master.servants:
+                servants[key] = {
+                    "name": info[5] or info[2],
+                    "class_id": info[1],
+                    "limited": bool(info[3]),
+                    "story": bool(info[4]),
+                    "pending": not (info[3] or info[4] or info[5]),
+                    "copies": copies.get(int(key), 0) if has_collection else None,
+                }
+            elif key in servants:
+                servants[key]["limited"] |= bool(info[3])
+                servants[key]["story"] |= bool(info[4])
+                if info[3] or info[4]:
+                    servants[key]["pending"] = False
+        # 仅在本区目录缺少该池时传出早期记录分钟，不把它当作开池时间。
+        first_seen = {
+            row["gachaId"]: row["createdAt"] - row["createdAt"] % 60
+            for row in snapshot.tables.get("userGacha", ())
+            if 1438100000 <= row.get("createdAt", 0) < 1546300800
+        }
         records = [
             {
                 "id": r.gacha_id,
@@ -375,10 +402,8 @@ class ReportBuilder:
                 "closed_at": r.closed_at,
                 "image_id": r.image_id,
                 **(
-                    {"pickup_ids": list(pids)}
-                    if r.kind in {"stone", "unknown"}
-                    and (pids := resolve_gacha_pickup_ids(history.region, r.gacha_id, r.name, master))
-                    else {}
+                    {"recorded_at": first_seen[r.gacha_id]}
+                    if r.opened_at is None and r.gacha_id in first_seen else {}
                 ),
             }
             for r in history.records

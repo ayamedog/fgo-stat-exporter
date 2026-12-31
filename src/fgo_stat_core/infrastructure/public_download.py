@@ -20,6 +20,7 @@ __all__ = [
 
 _IMAGE_SOURCE_MODE = "cdn"
 _CDN_ATLAS_PREFIX = "https://yx5679.com/fgo-stats/atlas"
+_REPAIR_PREFIX = "https://yx5679.com/fgo-stats/test-pickups/atlas"
 
 
 def get_image_source_mode() -> str:
@@ -90,7 +91,14 @@ class PublicImageDownloader:
             raise CaptureError("REPORT_IMAGE_SOURCE_REJECTED")
         try:
             async with asyncio.timeout(self.timeout):
-                return await self._choose(parsed.path)
+                try:
+                    return await self._choose(parsed.path)
+                except CaptureError as error:
+                    if error.code != "REPORT_IMAGE_DOWNLOAD_FAILED":
+                        raise
+                    # 所有允许的地址首次都失败时，短暂退避后只重试一轮，总时限不延长。
+                    await asyncio.sleep(min(0.35, self.timeout / 8))
+                    return await self._choose(parsed.path)
         except (httpx.HTTPError, OSError, TimeoutError):
             raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED") from None
 
@@ -100,12 +108,19 @@ class PublicImageDownloader:
                 await asyncio.sleep(delay)
             return await self._read(url)
 
-        if _IMAGE_SOURCE_MODE == "cdn" and path.endswith(".png"):
-            cdn_url = _CDN_ATLAS_PREFIX + path[:-4] + ".webp"
-            try:
-                return await self._read(cdn_url, accept_webp=True)
-            except (CaptureError, httpx.HTTPError, OSError, TimeoutError):
-                pass
+        if _IMAGE_SOURCE_MODE == "cdn":
+            choices = [prefix + path[:-4] + ".webp" for prefix in (_CDN_ATLAS_PREFIX, _REPAIR_PREFIX)]
+            for target in choices:
+                try:
+                    # 本站首次失败后只重试相同的已校验路径，之后才允许公开源。
+                    async with asyncio.timeout(min(5.0, self.timeout / (2 * len(choices)))):
+                        return await self._read(target, accept_webp=True)
+                except CaptureError as error:
+                    if error.code != "REPORT_IMAGE_DOWNLOAD_FAILED":
+                        raise
+                except (httpx.HTTPError, OSError, TimeoutError, ValueError):
+                    pass
+            # 仅用调用方原始的同区图片路径，不跟随失败响应里的 Location。
 
         # 每张图独立选择线路，避免某张图或一个站点拖住整批下载。
         primary = self._source or _SOURCES[0]
@@ -154,7 +169,7 @@ class PublicImageDownloader:
             # 公共资源连接复用时仍不发送服务器设置的 Cookie 或认证头。
             for name in ("Cookie", "Authorization"):
                 request.headers.pop(name, None)
-            response = await client.send(request, stream=True)
+            response = await client.send(request, stream=True, follow_redirects=False)
             try:
                 if response.status_code != 200:
                     raise CaptureError("REPORT_IMAGE_DOWNLOAD_FAILED")

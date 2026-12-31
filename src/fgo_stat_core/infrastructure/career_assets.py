@@ -10,8 +10,11 @@ from typing import Any
 
 from fgo_stat_core.contracts.models import CaptureError
 from fgo_stat_core.infrastructure.report_assets import _BASE, AssetSpec, _first_asset
-from fgo_stat_core.infrastructure.report_master import _read
-from fgo_stat_core.infrastructure.report_master_source import report_master_parts, report_master_paths
+from fgo_stat_core.infrastructure.report_master import _live_extra, _read
+from fgo_stat_core.infrastructure.report_master_source import (
+    report_master_parts,
+    report_master_paths,
+)
 
 __all__ = ["career_asset_specs"]
 
@@ -22,10 +25,10 @@ _FINALE_BANNER = "https://static.atlasacademy.io/JP/Banner/questboard_cap410.png
 _INCOMPLETE = (CaptureError, OSError, ValueError, TypeError, KeyError, AttributeError)
 _WEBSITE_ASSET_LIMIT = 1024
 _CARD_URL = re.compile(
-    re.escape(_BASE) + r"/JP/CharaGraph/(?P<sid>[1-9][0-9]*)/(?P=sid)[ab]@[12]\.png"
+    re.escape(_BASE) + r"/(?:JP|CN)/CharaGraph/(?P<sid>[1-9][0-9]*)/(?P=sid)[ab]@[12]\.png"
 )
 _STATUS_URL = re.compile(
-    re.escape(_BASE) + r"/JP/Servants/Status/([1-9][0-9]*)/status_servant_([1-4])\.png"
+    re.escape(_BASE) + r"/(?:JP|CN)/Servants/Status/([1-9][0-9]*)/status_servant_([1-4])\.png"
 )
 
 
@@ -180,8 +183,10 @@ def _stages(entry: _Row, kind: str) -> _Row:
     return stages if isinstance(stages, dict) else {}
 
 
-def _card_image(entry: _Row, sid: int, ascension: int) -> tuple[int, str] | None:
-    # 两服的公开字典都给出日版完整卡面。只校验其归属，不从再临数推算文件名。
+def _card_image(
+    entry: _Row, sid: int, ascension: int, source_region: str = "JP"
+) -> tuple[int, str] | None:
+    # 共用分片可能使用日版卡面，本区补表另有同服地址。核对角色，禁止按再临数拼地址。
     stages = _stages(entry, "charaGraph")
     url = stages.get(str(ascension))
     if url is None or url == "":
@@ -189,11 +194,15 @@ def _card_image(entry: _Row, sid: int, ascension: int) -> tuple[int, str] | None
         url = stages.get("1")
     if not isinstance(url, str):
         return None
+    if not url.startswith(f"{_BASE}/{source_region}/"):
+        return None
     match = _CARD_URL.fullmatch(url)
     return (ascension, url) if match and match["sid"] == str(sid) else None
 
 
-def _portrait(entry: _Row, sid: int, favorite: _Row) -> tuple[str, str] | None:
+def _portrait(
+    entry: _Row, sid: int, favorite: _Row, source_region: str = "JP"
+) -> tuple[str, str] | None:
     # 仅旧模型沿用旧缓存名。新模型缺同阶段半身像时由页面使用本人的完整卡面。
     if "ascension" not in favorite:
         try:
@@ -206,6 +215,8 @@ def _portrait(entry: _Row, sid: int, favorite: _Row) -> tuple[str, str] | None:
         return None
     url = _stages(entry, "status").get(str(stage))
     if not isinstance(url, str):
+        return None
+    if not url.startswith(f"{_BASE}/{source_region}/"):
         return None
     match = _STATUS_URL.fullmatch(url)
     if not match or match.groups() != (str(sid), str(stage)):
@@ -260,7 +271,12 @@ def career_asset_specs(
             iid = _id(row.get("id"))
             if iid and 6500 <= iid < 6999:
                 items.add(iid)
-    for item in _public_rows(root, manifest, "items.json"):
+    from itertools import chain
+    try:
+        live = _live_extra(root, manifest, region)
+    except _INCOMPLETE:
+        live = {"items": [], "servants": []}
+    for item in chain(_public_rows(root, manifest, "items.json"), live["items"]):
         iid = _id(item.get("id"))
         if iid in items:
             add(f"item-{iid}.png", item.get("icon"))
@@ -286,26 +302,29 @@ def career_asset_specs(
             if sid := _id(slot.get("servant_id")):
                 support_svts.add(sid)
             ce = slot.get("craft_essence")
-            if isinstance(ce, dict) and (cid := _id(ce.get("id"))):
-                support_ces.add(cid)
+            if isinstance(ce, dict) and (ce_id := _id(ce.get("id"))):
+                support_ces.add(ce_id)
     for entry in grand_decks:
         if sid := _id(entry.get("servant_id")):
             support_svts.add(sid)
         for slot in _rows(entry.get("craft_essences")):
-            if cid := _id(slot.get("id")):
-                support_ces.add(cid)
+            if ce_id := _id(slot.get("id")):
+                support_ces.add(ce_id)
 
     cards: dict[int, tuple[int, str]] = {}
     if favorite_id or held or support_svts:
-        for entry in _public_rows(root, manifest, "servants"):
+        for entry, source_region in chain(
+            ((row, "JP") for row in _public_rows(root, manifest, "servants")),
+            ((row, region) for row in live["servants"]),
+        ):
             sid = _id(entry.get("id"))
             if not sid:
                 continue
             if sid in held:
-                card = _card_image(entry, sid, held[sid])
+                card = _card_image(entry, sid, held[sid], source_region)
                 if card:
                     cards.setdefault(sid, card)
-            if sid == favorite_id and (portrait := _portrait(entry, sid, favorite)):
+            if sid == favorite_id and (portrait := _portrait(entry, sid, favorite, source_region)):
                 add(*portrait, transparent=True)
             if sid in support_svts:
                 try:

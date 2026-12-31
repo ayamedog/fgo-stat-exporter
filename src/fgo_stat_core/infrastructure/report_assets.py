@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from fgo_stat_core.contracts.models import CaptureError
 from fgo_stat_core.contracts.report import AnnualReport
 from fgo_stat_core.infrastructure.public_download import ImageDownloader, PublicImageDownloader
-from fgo_stat_core.infrastructure.report_master import _part_names, _read
+from fgo_stat_core.infrastructure.report_master import _live_extra, _part_names, _read
 
 __all__ = ["AssetSpec", "fetch_report_assets", "plan_report_assets"]
 _BASE = "https://static.atlasacademy.io"
@@ -71,6 +71,11 @@ def plan_report_assets(
             for row in _read(data_dir, filename, manifest)
         }
         items = {row["id"]: row for row in _read(data_dir, "items.json", manifest)}
+        live = _live_extra(data_dir, manifest, report.metadata.region)
+        for extra in live["servants"]:
+            servants.setdefault(extra["id"], extra)
+        for extra in live["items"]:
+            items.setdefault(extra["id"], extra)
         skills = (
             {v["id"]: v for v in _read(data_dir, "baseSkills.json", manifest)}
             if any(v["filename"] == "baseSkills.json" for v in manifest["files"])

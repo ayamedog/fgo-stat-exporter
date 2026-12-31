@@ -306,7 +306,7 @@ class LocalSession(LoginSession):
                 raise ExportError("REPORT_IMAGE_MISSING")
             return self.career_classic_supports[index][1]
 
-    def gacha_draws(self):
+    def gacha_draws(self, pickup_revision=0, additions=None):
         builder = self.store.builder
         if builder is None:
             raise ExportError("REPORT_NOT_CONFIGURED")
@@ -315,10 +315,11 @@ class LocalSession(LoginSession):
             self.state()
             if not self.export or self.phase != "complete":
                 raise ExportError("STATISTICS_NOT_READY")
-            if self.draws_payload is not None and self.draws_revision == revision:
+            cache_revision = (revision, pickup_revision)
+            if self.draws_payload is not None and self.draws_revision == cache_revision:
                 return self.draws_payload, self.generation
             raw, generation = self.export, self.generation
-        data = builder.gacha_draws(raw)
+        data = builder.gacha_draws(raw, additions=additions) if additions else builder.gacha_draws(raw)
         with self.lock:
             self.state()
             if generation != self.generation or not self.export:
@@ -326,7 +327,7 @@ class LocalSession(LoginSession):
             if builder is not self.store.builder or revision != builder.revision():
                 raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
             self.draws_payload = data
-            self.draws_revision = revision
+            self.draws_revision = cache_revision
             return data, generation
 
     def gacha_face(self, generation, svt_id):

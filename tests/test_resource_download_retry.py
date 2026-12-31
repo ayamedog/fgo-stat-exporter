@@ -54,7 +54,7 @@ def test_interrupted_download_resumes_with_strong_etag(monkeypatch):
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
     progress = []
-    assert PublicResourceClient().get(URL, 10, progress=progress.append) == b"abcdefghij"
+    assert PublicResourceClient(source_mode="default").get(URL, 10, progress=progress.append) == b"abcdefghij"
     assert opener.requests[1].get_header("Range") == "bytes=4-"
     assert opener.requests[1].get_header("If-range") == '"version-a"'
     assert progress == [4, 10]
@@ -70,7 +70,7 @@ def test_unsafe_to_resume_restarts_current_file(monkeypatch, etag):
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
     progress = []
-    assert PublicResourceClient().get(URL, 10, progress=progress.append) == b"abcdefghij"
+    assert PublicResourceClient(source_mode="default").get(URL, 10, progress=progress.append) == b"abcdefghij"
     assert opener.requests[1].get_header("Range") is None
     assert progress == [4, 0, 10]
 
@@ -83,7 +83,7 @@ def test_server_ignores_range_and_sends_new_version(monkeypatch):
     ])
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10) == b"1234567890"
+    assert PublicResourceClient(source_mode="default").get(URL, 10) == b"1234567890"
     assert opener.requests[1].get_header("If-range") == '"old"'
 
 
@@ -97,7 +97,7 @@ def test_bad_range_metadata_is_discarded_before_full_retry(monkeypatch):
     ])
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10) == b"1234567890"
+    assert PublicResourceClient(source_mode="default").get(URL, 10) == b"1234567890"
     assert opener.requests[2].get_header("Range") is None
 
 
@@ -111,7 +111,7 @@ def test_unsatisfiable_range_retries_from_start(monkeypatch, status):
     ])
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10) == b"1234567890"
+    assert PublicResourceClient(source_mode="default").get(URL, 10) == b"1234567890"
     assert opener.requests[2].get_header("Range") is None
 
 
@@ -120,7 +120,7 @@ def test_declared_length_detects_premature_eof(monkeypatch):
                      Response(b"abcdefghij", headers={"Content-Length": "10"})])
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10) == b"abcdefghij"
+    assert PublicResourceClient(source_mode="default").get(URL, 10) == b"abcdefghij"
 
 
 def test_cancel_stops_retry_without_reopening(monkeypatch):
@@ -129,7 +129,7 @@ def test_cancel_stops_retry_without_reopening(monkeypatch):
                               fail_after_first=True, stop=stop)])
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     with pytest.raises(ExportError, match="CANCELLED"):
-        PublicResourceClient().get(URL, 10, stop=stop)
+        PublicResourceClient(source_mode="default").get(URL, 10, stop=stop)
     assert len(opener.requests) == 1
 
 
@@ -144,7 +144,7 @@ def test_non_retryable_http_error_falls_back_to_upstream_once(monkeypatch):
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
-        PublicResourceClient().get(URL, 10, progress=lambda _n: None)
+        PublicResourceClient(source_mode="default").get(URL, 10, progress=lambda _n: None)
     assert len(opener.requests) == 3
     assert opener.requests[0].full_url == "https://data-cn.chaldea.center/items.json"
     assert opener.requests[1].full_url == "https://data.chaldea.center/items.json"
@@ -164,7 +164,7 @@ def test_atlas_api_prefers_cn_mirror_and_falls_back_to_upstream(monkeypatch):
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    client = PublicResourceClient()
+    client = PublicResourceClient(source_mode="default")
     assert client.get(atlas_url, 10, progress=lambda _n: None) == b"[]"
     assert opener.requests[0].full_url == "https://api.atlas.chaldea.center/repo/CN/master/mstGacha.json"
     assert opener.requests[1].full_url == atlas_url
@@ -188,7 +188,7 @@ def test_small_probe_races_fallback_and_remembers_winner(monkeypatch):
             return Response(b'{"ok":1}', headers={"Content-Length": "8"})
 
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: RacingOpener())
-    client = PublicResourceClient()
+    client = PublicResourceClient(source_mode="default")
     t0 = _time.monotonic()
     raw = client.get(URL, 1024)
     elapsed = _time.monotonic() - t0
@@ -218,7 +218,7 @@ def test_slow_trickle_respects_total_timeout(monkeypatch):
     monkeypatch.setattr("fgo_local_exporter.resource_catalog._RACE_DELAY", 0)
     t0 = _time.monotonic()
     with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
-        PublicResourceClient().get(URL, 100, progress=lambda _n: None)
+        PublicResourceClient(source_mode="default").get(URL, 100, progress=lambda _n: None)
     assert _time.monotonic() - t0 < 1.0
 
 
@@ -228,7 +228,7 @@ def test_retries_are_bounded(monkeypatch):
     monkeypatch.setattr("urllib.request.build_opener", lambda *_a: opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
     with pytest.raises(ExportError, match="RESOURCE_DOWNLOAD_FAILED"):
-        PublicResourceClient().get(URL, 10, progress=lambda _n: None)
+        PublicResourceClient(source_mode="default").get(URL, 10, progress=lambda _n: None)
     assert len(opener.requests) == 3
 
 
@@ -248,7 +248,7 @@ def test_system_proxy_used_first_and_falls_back_to_direct(monkeypatch):
     )
     monkeypatch.setattr("urllib.request.build_opener", fake_build_opener)
     monkeypatch.setattr("fgo_local_exporter.resource_catalog.time.sleep", lambda *_a: None)
-    assert PublicResourceClient().get(URL, 10, progress=lambda _n: None) == b"ok"
+    assert PublicResourceClient(source_mode="default").get(URL, 10, progress=lambda _n: None) == b"ok"
     assert seen_proxies == [
         {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
         {},

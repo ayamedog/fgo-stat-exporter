@@ -26,6 +26,7 @@ _DATA = "https://raw.githubusercontent.com/chaldea-center/chaldea-data/main/dist
 _DATA_CN = "https://data-cn.chaldea.center/"
 _DATA_MIRROR = "https://data.chaldea.center/"
 _MASTER_LATEST_URL = "https://stats.fate-go.top/master-latest.json"
+PICKUP_BASE = "https://yx5679.com/fgo-stats/test-pickups/"
 _CDN_BLOBS = "https://yx5679.com/fgo-stats/master/blobs/"
 _CDN_DATA = "https://yx5679.com/fgo-stats/master/data/"
 _CDN_ATLAS = "https://yx5679.com/fgo-stats/master/atlas/"
@@ -40,6 +41,7 @@ _ATLAS_PATHS = frozenset(
     {
         "export/CN/info.json",
         "export/JP/info.json",
+        *(f"export/{reg}/{kind}.json" for reg in ("CN","JP") for kind in ("basic_servant","nice_item")),
         "repo/CN/master/mstGacha.json",
         "repo/CN/master/mstShop.json",
         "repo/JP/master/mstGacha.json",
@@ -87,6 +89,10 @@ def validate_url(url):
                 parsed.path,
             )
         )
+        or re.fullmatch(
+            re.escape(PICKUP_BASE) + r"(?:master-latest\.json|live-extra\.json|[0-9a-f]{20}/gacha-pickups-(?:cn|jp)\.json)",
+            url,
+        )
         or url == _MASTER_LATEST_URL
     ) or url in {
         origin + path
@@ -97,9 +103,25 @@ def validate_url(url):
         raise ExportError("RESOURCE_MANIFEST_INVALID")
 
 
+def _redirect_allowed(source, target):
+    if source.startswith(PICKUP_BASE):
+        return False
+    parsed = urlsplit(target)
+    if parsed.scheme != "https":
+        return False
+    origin = urlsplit(source).netloc
+    if origin in {urlsplit(_MASTER_LATEST_URL).netloc, urlsplit(_CDN_BLOBS).netloc}:
+        return parsed.netloc == origin
+    try:
+        validate_url(target)
+    except ExportError:
+        return False
+    return target in _candidate_urls(source)
+
+
 class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlsplit(newurl).scheme != "https":
+        if not _redirect_allowed(req.full_url, newurl):
             raise ExportError("RESOURCE_REDIRECT_REJECTED")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -149,6 +171,7 @@ class PublicResourceClient:
         self._preferred_data: str | None = None
         self._preferred_atlas: str | None = None
         self._cdn_blob_map: dict[str, str] = {}
+        self._cdn_content: dict[str, tuple[int, str]] = {}
         self._cdn_index_at: float = 0.0
         self.latest_client_release: dict | None = None
         self._pool_lock = threading.Lock()
@@ -169,6 +192,10 @@ class PublicResourceClient:
                 return {}
             if not force and self._cdn_blob_map and time.monotonic() - self._cdn_index_at < 30.0:
                 return dict(self._cdn_blob_map)
+            # 本轮清单缺失时由逻辑资源地址回退，不能继续下载上次的旧版本。
+            self._cdn_blob_map = {}
+            self._cdn_content = {}
+            self._cdn_index_at = time.monotonic()
         try:
             openers = self._build_openers()
             raw = self._try_candidate(_MASTER_LATEST_URL, openers, 256 * 1024, stop=stop)
@@ -180,16 +207,26 @@ class PublicResourceClient:
             if cdn_base != _CDN_BLOBS or not isinstance(files, dict):
                 return {}
             mapping: dict[str, str] = {}
+            content = {}
             for logical_key, meta in files.items():
                 if not isinstance(logical_key, str) or not isinstance(meta, dict):
                     continue
                 blob = meta.get("blob")
                 if not isinstance(blob, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.[0-9a-f]{16}\.json", blob):
                     continue
+                digest, size = meta.get("sha256"), meta.get("bytes")
+                if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                    continue
+                if type(size) is not int or not 0 < size <= _FILE_LIMIT:
+                    continue
+                if not blob.endswith("." + digest[:16] + ".json"):
+                    continue
                 mapping[logical_key] = _CDN_BLOBS + blob
+                content[_CDN_BLOBS + blob] = size, digest
             client_info = doc.get("client")
             with self._pref_lock:
                 self._cdn_blob_map = mapping
+                self._cdn_content = content
                 self._cdn_index_at = time.monotonic()
                 if isinstance(client_info, dict):
                     self.latest_client_release = client_info
@@ -249,6 +286,8 @@ class PublicResourceClient:
             "User-Agent": "FGOStatExporter/0.4",
             "Accept-Encoding": "gzip, deflate",
         }
+        if url in (PICKUP_BASE + "master-latest.json", PICKUP_BASE + "live-extra.json"):
+            headers["Cache-Control"] = "no-cache"
         try:
             for _redirect in range(4):
                 if stop is not None and stop.is_set():
@@ -266,7 +305,7 @@ class PublicResourceClient:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("Location", "")
                         next_url = urljoin(current_url, location)
-                        if not location or urlsplit(next_url).scheme != "https":
+                        if not location or not _redirect_allowed(url, next_url):
                             raise ExportError("RESOURCE_REDIRECT_REJECTED")
                         current_url = next_url
                         continue
@@ -327,11 +366,11 @@ class PublicResourceClient:
                         logical_key = "atlas/" + url.removeprefix(prefix)
                         break
             if logical_key:
-                # 优先走 /master-latest.json 下发的不可变哈希 URL（0 延迟、永不命中 CDN 旧缓存）
                 cdn_url = blob_map.get(logical_key)
-                if cdn_url and cdn_url not in candidates:
-                    return (cdn_url, *candidates)
-                # 仅当索引未拉取成功时兜底走原上游候选（不走可能被缓存的旧同名 CDN 路径）
+                return (cdn_url, *candidates) if cdn_url else candidates
+            if url == _MASTER_LATEST_URL or url.startswith((_CDN_BLOBS, _CDN_DATA, _CDN_ATLAS, PICKUP_BASE)):
+                return (url,)
+            return ()
         if len(candidates) <= 1:
             return candidates
         if url.startswith((_DATA, _DATA_CN, _DATA_MIRROR)) and pref_data:
@@ -626,12 +665,90 @@ class PublicResourceClient:
                 raise fatal[0]
         raise ExportError("RESOURCE_DOWNLOAD_FAILED")
 
+    def get_live_extra(self, version, stop):
+        """补表只在检查资源时获取。原始字典线路永远不使用响应提供的地址。"""
+        saved = getattr(self, "_saved_live", None)
+        previous = None
+        if saved:
+            try:
+                previous = _check_live(saved, version)
+            except ExportError:
+                saved = None
+        try:
+            raw = self.get_pickup("live-extra.json", 4 * 1024 * 1024, stop=stop)
+            current = _check_live(raw, version)
+            if previous and current["revision"] < previous["revision"]:
+                return saved
+            return raw
+        except ExportError as error:
+            if error.code == "CANCELLED":
+                raise
+            if saved:
+                return saved
+
+        # 自有补表暂时不可用，且本地没有同代可用数据时，才读取各区公开基础表。
+        def fetch(pair):
+            url = _ATLAS_ORIGIN + "export/" + pair[0] + "/" + pair[1] + ".json"
+            return _json(self.get(url, _FILE_LIMIT, stop=stop))
+
+        work = [(r, key) for r in ("CN", "JP") for key in ("basic_servant", "nice_item")]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            records = dict(zip(work, pool.map(fetch, work), strict=True))
+        result = {"schema": "fgo_live.v1", "revision": 1, "version": version, "regions": {}}
+        for r in ("CN", "JP"):
+            rows = records[r, "basic_servant"]
+            tokens = records[r, "nice_item"]
+            if not isinstance(rows, list) or not isinstance(tokens, list) or not rows or not tokens:
+                raise ExportError("RESOURCE_MANIFEST_INVALID")
+            fields = ("id", "name", "type", "rarity", "collectionNo", "classId")
+            items = ("id", "name", "type", "background", "icon")
+            result["regions"][r] = {
+                "servants": [
+                    {
+                        **{k: s[k] for k in fields if k in s},
+                        "extraAssets": {"faces": {"ascension": {"1": s["face"]}}}
+                        if s.get("face")
+                        else {},
+                    }
+                    for s in rows
+                    if s.get("collectionNo") and s.get("type") in ("normal", "heroine")
+                ],
+                "items": [{k: m[k] for k in items if k in m} for m in tokens],
+                "released": [s["id"] for s in rows] if r == "CN" else [],
+                "obtains": {},
+            }
+        raw = json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        _check_live(raw, version)
+        return raw
+
+    def get_pickup(self, name, limit, *, stop):
+        # 项目专有数据不存在等价上游。两个线路都只读本站固定路径。
+        return self.get(PICKUP_BASE + name, limit, stop=stop)
+
     def get(self, url, limit, *, progress=None, stop=None):
         validate_url(url)
         if not 0 < limit <= _FILE_LIMIT:
             raise ExportError("RESOURCE_MANIFEST_INVALID")
         openers = self._build_openers()
+        if (self._source_mode == "cdn" and not self._cdn_blob_map and not self._cdn_index_at
+                and url.startswith((_DATA, _DATA_CN, _DATA_MIRROR, _ATLAS_ORIGIN, _ATLAS_CN_ORIGIN))):
+            self.refresh_cdn_index(stop=stop)
         candidates = self._ordered_candidates(url)
+        # 公开字典先单独尝试本站。上游竞速只能在本站明确失败或清单无此文件之后开始。
+        if len(candidates) > 1 and candidates[0].startswith(_CDN_BLOBS):
+            try:
+                with self._pref_lock:
+                    expected = self._cdn_content.get(candidates[0])
+                raw = self._try_candidate(candidates[0], openers, limit, progress=progress, stop=stop)
+                if expected and (len(raw), hashlib.sha256(raw).hexdigest()) != expected:
+                    raise ExportError("RESOURCE_DOWNLOAD_FAILED")
+                return raw
+            except ExportError as error:
+                if error.code != "RESOURCE_DOWNLOAD_FAILED":
+                    raise
+                candidates = candidates[1:]
+        if stop is not None and stop.is_set():
+            raise ExportError("CANCELLED")
         # 小文件版本探针（无进度回调且 <= 256 KiB）启用 1.5 秒国内/海外并发竞速。
         if progress is None and limit <= 256 * 1024 and len(candidates) >= 2 and _RACE_DELAY > 0:
             try:
@@ -713,6 +830,157 @@ def _selected_files(version):
     return specs
 
 
+def _check_live(raw, version):
+    def valid(ok):
+        if not ok:
+            raise ExportError("RESOURCE_MANIFEST_INVALID")
+
+    def number(n):
+        return type(n) is int and 0 < n < 2**53
+
+    def image(url, region):
+        valid(
+            isinstance(url, str)
+            and ".." not in url
+            and re.fullmatch(
+                r"https://static\.atlasacademy\.io/"
+                + region
+                + r"/[A-Za-z]+/[A-Za-z0-9_/@.-]+\.png",
+                url,
+            )
+        )
+
+    valid(isinstance(raw, bytes) and 0 < len(raw) <= 4 * 1024 * 1024)
+    doc = _json(raw)
+    valid(
+        isinstance(doc, dict)
+        and set(doc) == {"schema", "version", "regions", "revision"}
+        and doc["schema"] == "fgo_live.v1"
+        and number(doc["revision"])
+        and doc["version"] == version
+        and isinstance(doc["regions"], dict)
+        and set(doc["regions"]) == {"CN", "JP"}
+    )
+    for reg, block in doc["regions"].items():
+        valid(
+            isinstance(block, dict) and set(block) == {"servants", "items", "released", "obtains"}
+        )
+        valid(
+            isinstance(block["released"], list)
+            and all(map(number, block["released"]))
+            and (reg == "CN" or not block["released"])
+        )
+        valid(isinstance(block["obtains"], dict))
+        for key, row in block["obtains"].items():
+            valid(
+                re.fullmatch("[1-9][0-9]{0,9}", key)
+                and isinstance(row, list)
+                and len(row) == 4
+                and number(row[0])
+                and number(row[1])
+                and row[2] in (["limited"], ["permanent"], ["story"])
+                and isinstance(row[3], str)
+                and len(row[3]) <= 512
+            )
+        for kind in ("servants", "items"):
+            rows = block[kind]
+            valid(isinstance(rows, list) and len(rows) <= 20_000)
+            seen = set()
+            for row in rows:
+                valid(
+                    isinstance(row, dict)
+                    and number(row.get("id"))
+                    and row["id"] not in seen
+                    and isinstance(row.get("name"), str)
+                    and len(row["name"]) <= 512
+                )
+                seen.add(row["id"])
+                if kind == "items":
+                    valid(set(row) <= {"id", "name", "type", "background", "icon"})
+                    if row.get("icon"):
+                        image(row["icon"], reg)
+                    continue
+                valid(
+                    set(row)
+                    <= {
+                        "id",
+                        "name",
+                        "type",
+                        "classId",
+                        "collectionNo",
+                        "rarity",
+                        "extraAssets",
+                        "skills",
+                        "classPassive",
+                        "appendPassive",
+                        "ascensionMaterials",
+                        "skillMaterials",
+                        "appendSkillMaterials",
+                    }
+                )
+                for kind_name in ("ascensionMaterials", "skillMaterials", "appendSkillMaterials"):
+                    recipes = row.get(kind_name, {})
+                    valid(isinstance(recipes, dict) and len(recipes) <= 10)
+                    for position, step in recipes.items():
+                        valid(
+                            re.fullmatch("[0-9]", position)
+                            and isinstance(step, dict)
+                            and set(step) == {"qp", "items"}
+                            and type(step["qp"]) is int
+                            and step["qp"] >= 0
+                            and isinstance(step["items"], list)
+                            and len(step["items"]) <= 128
+                        )
+                        valid(
+                            all(
+                                isinstance(part, dict)
+                                and set(part) == {"itemId", "amount"}
+                                and number(part["itemId"])
+                                and number(part["amount"])
+                                for part in step["items"]
+                            )
+                        )
+                for skill_type in ("skills", "classPassive", "appendPassive"):
+                    skills = row.get(skill_type, [])
+                    valid(isinstance(skills, list) and len(skills) <= 1024)
+                    for skill in skills:
+                        valid(isinstance(skill, dict))
+                        if skill_type == "classPassive":
+                            valid(set(skill) == {"id"} and number(skill["id"]))
+                        elif skill_type == "skills":
+                            valid(
+                                set(skill) == {"id", "num"}
+                                and number(skill["id"])
+                                and number(skill["num"])
+                            )
+                        else:
+                            valid(
+                                set(skill) == {"num", "skill"}
+                                and number(skill["num"])
+                                and isinstance(skill["skill"], dict)
+                                and set(skill["skill"]) == {"id"}
+                                and number(skill["skill"]["id"])
+                            )
+                valid(
+                    number(row.get("classId"))
+                    and number(row.get("collectionNo"))
+                    and type(row.get("rarity")) is int
+                    and 0 <= row["rarity"] <= 5
+                )
+                valid(isinstance(row.get("extraAssets"), dict))
+                for key, group in row["extraAssets"].items():
+                    valid(
+                        key in ("faces", "narrowFigure", "status", "charaGraph")
+                        and isinstance(group, dict)
+                        and set(group) == {"ascension"}
+                        and isinstance(group["ascension"], dict)
+                    )
+                    for stage, url in group["ascension"].items():
+                        valid(stage in ("1", "2", "3", "4"))
+                        image(url, reg)
+    return doc
+
+
 def _atlas_info(raw):
     value = _json(raw)
     if (
@@ -760,8 +1028,9 @@ class ResourceCatalog:
 
 
 def discover_catalog(client, stop):
+    mirrored = {}
     if hasattr(client, "refresh_cdn_index"):
-        client.refresh_cdn_index(stop=stop, force=True)
+        mirrored = client.refresh_cdn_index(stop=stop, force=True) or {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         f_raw = pool.submit(client.get, _DATA + "version.json", 256 * 1024, stop=stop)
         f_info = pool.submit(client.get, _INFO, 64 * 1024, stop=stop)
@@ -773,6 +1042,13 @@ def discover_catalog(client, stop):
         extra = f_extra.result()
     version = _json(raw)
     specs = _selected_files(version)
+    # 先核验上游的全部分片连续性。网站仅同步统计使用的名称与实装数据，
+    # 第 1 片是 skill_detail / td_detail，完整的本站目录不能因此每次都去外站。
+    names = {spec["filename"] for spec in specs}
+    mapping = {"mappingData.2.json", "mappingData.3.json"}
+    if (mapping <= names and all("data/" + name in mirrored for name in mapping)
+            and "data/mappingData.1.json" not in mirrored):
+        specs = [spec for spec in specs if spec["filename"] != "mappingData.1.json"]
     if not isinstance(_json(extra), list):
         raise ExportError("RESOURCE_MANIFEST_INVALID")
     revision, extra_digest = hashlib.sha256(raw).hexdigest(), hashlib.sha256(extra).hexdigest()
@@ -780,6 +1056,21 @@ def discover_catalog(client, stop):
         f"cn-jp-{version['timestamp']}-{revision[:10]}-"
         f"{info['hash']}-{jp_info['hash']}-{extra_digest[:8]}"
     )
+    supplied = {("data", "version.json"): raw, ("atlas-cn", "mstGachaCNExtra.json"): extra}
+    if hasattr(client, "get_live_extra"):
+        supplement = client.get_live_extra(revision, stop)
+        _check_live(supplement, revision)
+        digest = hashlib.sha256(supplement).hexdigest()
+        label += "-s" + digest[:12]
+        specs.append(
+            {
+                "filename": "live-extra.json",
+                "url": PICKUP_BASE + "live-extra.json",
+                "bytes": len(supplement),
+                "sha256": digest,
+            }
+        )
+        supplied["data", "live-extra.json"] = supplement
     manifest = {
         "version": label,
         "groups": {
@@ -827,7 +1118,7 @@ def discover_catalog(client, stop):
     }
     return ResourceCatalog(
         manifest,
-        {("data", "version.json"): raw, ("atlas-cn", "mstGachaCNExtra.json"): extra},
+        supplied,
         raw,
         info,
         extra_digest,

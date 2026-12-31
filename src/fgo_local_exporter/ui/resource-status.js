@@ -15,6 +15,7 @@
   function megabytes(value) { return `${(Math.max(0, value || 0) / 1048576).toFixed(1)} MB`; }
   let switchingSource = false;
   let busySinceMs = 0;
+  let pickupVersion = 0;
 
   async function applySourceMode(mode, retry = false) {
     if (switchingSource) return;
@@ -32,7 +33,7 @@
         const noticeEl = $("desktop-notice");
         if (noticeEl) {
           noticeEl.textContent = mode === "cdn"
-            ? (retry ? "已切换为「本站加速 CDN」并重新检查资源更新。" : "已切换为「本站加速 CDN」，字典增量更新与图片下载优先走加速线路。")
+            ? (retry ? "已切换为「本站加速 CDN」并重新检查资源更新。" : "已切换为「本站加速 CDN」，公开字典和图片优先走本站，失败后自动尝试上游。")
             : (retry ? "已切换为「原上游线路」并重新检查资源更新。" : "已切换为「原上游线路」。如遇加载偏慢可随时切回本站加速 CDN。");
         }
       }
@@ -244,13 +245,24 @@
     $("desktop-resource-state").dataset.state = busy ? "busy" : failed || !resource.ready ? "error" : "ready";
     $("desktop-dictionary-directory").value = directory || "资源准备后显示保存位置";
     $("desktop-open-dictionary").disabled = !directory;
-    $("desktop-dictionary-meta").textContent = `当前字典：${resource.version}`;
+    const revision = Number(resource.pickup_version) || 0;
+    const counts = resource.pickup_counts;
+    const pickupLabel = revision ? "v" + revision : "内置版";
+    const coverage = counts?.CN && counts?.JP ? `（国服 ${counts.CN} 池，日服 ${counts.JP} 池）` : "";
+    $("desktop-dictionary-meta").textContent = `当前字典：${resource.version} · 卡池 UP 索引 ${pickupLabel}${coverage}`;
+    if (pickupVersion !== revision) {
+      pickupVersion = revision;
+      window.dispatchEvent(new CustomEvent("fgo-pickups-changed", {detail: revision}));
+    }
     $("desktop-images-meta").textContent = `已缓存图片 ${resource.public_images} 张 · 助战组件 ${resource.native_images} 张 · ${megabytes(resource.image_bytes)}`;
     let text;
     if (busy) text = resource.phase === "discovering" ? "正在检查从者、礼装、卡池、关卡及名称字典的最新版本…" : `${phases[resource.phase]}：${resource.current_file || "请稍候"}`;
     else if (failed) text = `${errors[resource.error] || "更新未完成，请重试。"}（${resource.error}）${resource.ready ? "现有字典仍可使用。" : ""}`;
     else if (checked) text = resource.result === "updated" ? `已启用新版本，本次下载 ${resource.repaired} 个字典文件。新版图片将在生成统计图时按需下载。` : `已检查最新字典，当前为最新版本；${resource.completed} 个文件通过校验，本次修复 ${resource.repaired} 个。`;
     else text = resource.ready ? "本机资源可用；检查更新后，新图片会在出图时按需下载并缓存。" : "正在准备统计资源…";
+    if (!busy && resource.pickup_status === "retained") text += " 卡池 UP 索引检查失败，沿用本地版本。";
+    if (!busy && resource.pickup_status === "updated") text += " 卡池 UP 索引已单独更新。";
+    if (!busy && resource.pickup_status === "current") text += " 卡池 UP 索引已是最新版本。";
     $("desktop-resources").textContent = text;
     $("desktop-progress-area").hidden = !(busy || checked || failed);
     $("desktop-progress-label").textContent = busy ? phases[resource.phase] : failed ? "检查未完成" : "检查完成";

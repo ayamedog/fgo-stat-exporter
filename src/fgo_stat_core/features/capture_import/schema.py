@@ -165,7 +165,12 @@ REPORT_TABLES.update(
         ),
         "userLogin": TableSpec("account_key", _fields("totalLoginCount seqLoginCount")),
         "userGacha": TableSpec(
-            "gachaId", (FieldSpec("gachaId", required=True), FieldSpec("num", required=True))
+            "gachaId",
+            (
+                FieldSpec("gachaId", required=True),
+                FieldSpec("num", required=True),
+                FieldSpec("createdAt"),
+            ),
         ),
         "userQuest": TableSpec(
             "questId",

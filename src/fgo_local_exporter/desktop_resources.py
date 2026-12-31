@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from fgo_local_exporter.errors import ExportError
+from fgo_local_exporter.pickup_updates import PickupStore
 from fgo_local_exporter.resource_catalog import (
     PublicResourceClient,
     discover_catalog,
@@ -74,6 +75,7 @@ class ResourceManager:
         self._image_cache = self._native = None
         self.source_mode = self._load_source_mode()
         self.client = PublicResourceClient(source_mode=self.source_mode)
+        self.pickups = PickupStore(self.root)
         set_image_source_mode(self.source_mode)
         self.stop = threading.Event()
         self._run_cancel = threading.Event()
@@ -127,6 +129,7 @@ class ResourceManager:
                 "last_checked_at": self.last_checked_at,
                 "started_at": self.started_at,
                 "source_mode": self.source_mode,
+                **self.pickups.state(),
                 "public_images": self.public_images,
                 "native_images": self.native_images,
                 "image_bytes": self.image_bytes,
@@ -340,7 +343,31 @@ class ResourceManager:
         stage = None
         try:
             seed = self.current
-            catalog = discover_catalog(self.client, stop) if update else None
+            if update and hasattr(self.client, "get_pickup"):
+                if hasattr(self.client, "get_live_extra"):
+                    old_spec = next(
+                        (
+                            spec
+                            for spec in (self.manifest or {})
+                            .get("groups", {})
+                            .get("data", {})
+                            .get("files", [])
+                            if spec["filename"] == "live-extra.json"
+                        ),
+                        None,
+                    )
+                    self.client._saved_live = (
+                        self._valid_file(seed / "data" / "live-extra.json", old_spec)
+                        if old_spec and seed
+                        else None
+                    )
+                # 独立于主表版本。即使字典未变、版本检查失败，也能及时取得已核实的新归属。
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    pickup_check = pool.submit(self.pickups.check, self.client.get_pickup, stop)
+                    catalog = discover_catalog(self.client, stop)
+                    pickup_check.result()
+            else:
+                catalog = discover_catalog(self.client, stop) if update else None
             manifest = catalog.manifest if catalog else json.loads(json.dumps(self.manifest))
             cache_key = (
                 hashlib.sha256(

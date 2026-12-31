@@ -438,8 +438,14 @@ def create_app(
     def gacha_draws():
         if request.args:
             raise ExportError("DETAILS_QUERY_INVALID")
-        data, generation = g.visitor.gacha_draws()
-        return reply({**data, "generation": generation})
+        getter = app.extensions.get("resource_manager_getter")
+        manager = getter() if callable(getter) else None
+        store = getattr(manager, "pickups", None)
+        revision, additions = store.snapshot() if store is not None else (0, {})
+        data, generation = g.visitor.gacha_draws(revision, additions)
+        delta = additions.get(data.get("region"))
+        extra = {"pickup_delta": delta} if delta else {}
+        return reply({**data, **extra, "pickup_version": revision, "generation": generation})
 
     @app.get("/api/gachas/face/<int:svt_id>.png")
     def gacha_face(svt_id):

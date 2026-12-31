@@ -253,3 +253,61 @@ def test_input_limit_does_not_silently_drop_pools(capture, master):
     root["cache"]["replaced"]["userGacha"] = [{"gachaId": gid, "num": 1} for gid in range(1, 10002)]
     with pytest.raises(CaptureError, match="DETAILS_LIMIT"):
         history(root, master)
+
+
+def test_local_draws_already_open_uses_latest_verified_region_and_rechecks_copies(app, capture, master):
+    client, _ = visitor(app)
+    active = import_data(app, client, capture)
+    builder = app.extensions["local_store"].builder
+    builder._revision = builder.revision()
+    builder.master = lambda region: master
+    builder.gacha_draws = ReportBuilder.gacha_draws.__get__(builder)
+    revision, delta = 0, {}
+    store = SimpleNamespace(snapshot=lambda: (revision, delta))
+    app.extensions["resource_manager_getter"] = lambda: SimpleNamespace(pickups=store)
+    before = get(client, "/api/gachas/draws")
+    assert before.status_code == 200 and "pickup_delta" not in before.json
+    assert before.json["pickup_version"] == 0
+    revision = 1
+    delta = {
+        "CN": {"pools": {"999999": [1, 203200]}, "meta": {}, "svts": {"203200": [216, 2, "弓贞", 1, 0, "贞德"]}},
+        "JP": {"pools": {"999999": [1, 100100]}, "meta": {}, "svts": {}},
+    }
+    after = get(client, "/api/gachas/draws")
+    assert after.status_code == 200 and after.headers["Cache-Control"] == "no-store"
+    assert after.json["generation"] == active.generation == before.json["generation"]
+    assert after.json["pickup_version"] == 1 and after.json["pickup_delta"] == delta["CN"]
+    assert after.json["records"] == before.json["records"]
+    assert after.json["servants"]["203200"]["copies"] == 0
+
+
+def test_original_string_ids_and_totals_match_whitelist_export(capture, master):
+    expected = {r["gachaId"]: r["num"] for r in capture["cache"]["replaced"]["userGacha"]}
+    for r in capture["cache"]["replaced"]["userGacha"]:
+        r.update(gachaId=str(r["gachaId"]), num=str(r["num"]))
+    exported, _ = export_statistics(capture)
+    records = history(json.loads(exported), master).records
+    assert {r.gacha_id: r.pulls for r in records} == expected
+
+
+
+@pytest.mark.parametrize("reg,sid,gid", [("CN", 203200, 5001138), ("JP", 506200, 50044531)])
+def test_np5_does_not_depend_on_a_nonempty_delta_or_chaldea_row(capture, master, reg, sid, gid):
+    builder = ReportBuilder.__new__(ReportBuilder)
+    builder._revision = "test"
+    builder.revision = lambda: "test"
+    from dataclasses import replace
+
+    builder.master = lambda _: replace(master, region=reg)
+    tables = capture["cache"]["replaced"]
+    tables["userGame"][0]["friendCode"] = "0" * (9 if reg == "JP" else 12)
+    tables["userGacha"] = [{"gachaId": gid, "num": 288}]
+    tables["userSvtCollection"] = [{"svtId": sid, "status": 2, "totalGetNum": 5}]
+    tables["userSvt"] = [{"id": 1, "svtId": sid, "treasureDeviceLv1": 5}]
+    data, _ = export_statistics(capture, allow_jp=True)
+    for delta in (None, {}, {reg: {"pools": {}, "meta": {}, "svts": {}}}):
+        result = builder.gacha_draws(data, additions=delta)
+        assert result["region"] == reg
+        row = result["servants"][str(sid)]
+        assert row["limited"] and row["copies"] == 5
+        assert result["records"][0]["pulls"] == 288

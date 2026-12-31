@@ -7,8 +7,11 @@ from typing import Any
 
 from fgo_stat_core.contracts.career_costs import CareerCosts, CostStep, Material, ServantCosts
 from fgo_stat_core.contracts.models import CaptureError
-from fgo_stat_core.infrastructure.report_master import _merge, _name, _read
-from fgo_stat_core.infrastructure.report_master_source import report_master_parts, report_master_paths
+from fgo_stat_core.infrastructure.report_master import _live_extra, _merge, _name, _read
+from fgo_stat_core.infrastructure.report_master_source import (
+    report_master_parts,
+    report_master_paths,
+)
 
 __all__ = ["load_career_costs"]
 
@@ -100,6 +103,20 @@ def load_career_costs(data_dir: Path) -> CareerCosts:
                     _steps(row, "ascensionMaterials", range(4)),
                     _steps(row, "skillMaterials", range(1, 10)),
                     _steps(row, "appendSkillMaterials", range(1, 10)),
+                )
+        # 与主分片一致，成本字典按全局编号存放，两服是否实装仍由各自的从者主表判断。
+        for region in ("JP", "CN"):
+            live = _live_extra(root, manifest, region)
+            for item in live["items"]:
+                items.setdefault(item["id"], Material(item["name"], _category(item)))
+            for row in live["servants"]:
+                servants.setdefault(
+                    row["id"],
+                    ServantCosts(
+                        _steps(row, "ascensionMaterials", range(4)),
+                        _steps(row, "skillMaterials", range(1, 10)),
+                        _steps(row, "appendSkillMaterials", range(1, 10)),
+                    ),
                 )
         return CareerCosts(revision, servants, items)
     except CaptureError:

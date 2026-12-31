@@ -31,6 +31,7 @@ APP_MODULES = (
     "desktop_reports",
     "desktop_resources",
     "desktop_storage",
+    "pickup_updates",
     "resource_catalog",
     "client_update",
 )

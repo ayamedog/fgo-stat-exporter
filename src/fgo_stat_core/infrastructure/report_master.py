@@ -37,6 +37,74 @@ def _read(root: Path, name: str, manifest: dict[str, Any]) -> Any:
     return json.loads(raw)
 
 
+def _live_extra(root: Path, manifest: dict[str, Any], region: str) -> dict[str, Any]:
+    """只读与基础字典同版本的本区快照。未安装补表的旧资源包继续可用。"""
+    empty: dict[str, Any] = {"items": [], "servants": [], "released": [], "obtains": {}}
+    if not manifest.get("files"):
+        return empty
+    names = {row["filename"]: row for row in manifest["files"]}
+    if "live-extra.json" in names:
+        doc = _read(root, "live-extra.json", manifest)
+    else:
+        return empty
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema") != "fgo_live.v1"
+        or type(doc.get("revision")) is not int
+        or doc["revision"] < 1
+        or not isinstance(doc.get("regions"), dict)
+        or set(doc["regions"]) != {"CN", "JP"}
+        or region not in {"CN", "JP"}
+    ):
+        raise CaptureError("MASTER_DATA_INVALID")
+    if doc.get("version") != names.get("version.json", {}).get("sha256"):
+        return empty
+    block = doc["regions"][region]
+    if (
+        not isinstance(block, dict)
+        or set(block) != set(empty)
+        or not isinstance(block["released"], list)
+        or not isinstance(block["obtains"], dict)
+        or not all(type(i) is int and i > 0 for i in block["released"])
+    ):
+        raise CaptureError("MASTER_DATA_INVALID")
+    for section in ("items", "servants"):
+        entries = block[section]
+        if (
+            not isinstance(entries, list)
+            or not all(
+                isinstance(row, dict)
+                and type(row.get("id")) is int
+                and row["id"] > 0
+                and isinstance(row.get("name"), str)
+                for row in entries
+            )
+            or len({row["id"] for row in entries}) != len(entries)
+        ):
+            raise CaptureError("MASTER_DATA_INVALID")
+    return dict(block)
+
+
+def _live_obtains(
+    row: dict[str, Any], wiki: dict[int, dict[str, Any]], live: dict[str, Any]
+) -> frozenset[str] | None:
+    entry = wiki.get(row.get("collectionNo", 0))
+    published = entry.get("obtains") if entry else None
+    if published:
+        return frozenset(published)
+    verified = live["obtains"].get(str(row["id"]))
+    if verified:
+        if (
+            not isinstance(verified, list)
+            or len(verified) != 4
+            or verified[:2] != [row.get("collectionNo"), row.get("classId")]
+            or verified[2] not in (["limited"], ["story"], ["permanent"])
+        ):
+            raise CaptureError("MASTER_DATA_INVALID")
+        return frozenset(verified[2])
+    return None
+
+
 def _merge(target: dict[str, Any], patch: dict[str, Any]) -> None:
     for key, value in patch.items():
         if isinstance(value, dict) and isinstance(target.get(key), dict):
@@ -156,13 +224,23 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
         mappings.update(_read(data_dir, filename, manifest))
     _merge(mappings, _read(data_dir, "mappingPatch.json", manifest))
     released = set(mappings["entity_release"]["CN"]) if region == "CN" else set()
+    live = _live_extra(data_dir, manifest, region)
+    if region == "CN":
+        released.update(live["released"])
     wiki: dict[int, dict[str, Any]] = {}
     for filename in _part_names(manifest, "wiki.servants"):
         wiki.update({v["collectionNo"]: v for v in _read(data_dir, filename, manifest)})
     servants: dict[int, ServantMaster] = {}
     append_fallbacks: dict[int, int] = {}
-    for filename in _part_names(manifest, "servants"):
-        for row in _read(data_dir, filename, manifest):
+    for filename in (*_part_names(manifest, "servants"), "live-extra.json"):
+        rows = (
+            live["servants"]
+            if filename == "live-extra.json"
+            else _read(data_dir, filename, manifest)
+        )
+        for row in rows:
+            if filename == "live-extra.json" and row["id"] in servants:
+                continue
             sid, collection = row["id"], row.get("collectionNo", 0)
             # 与 Servant 构造器/生成器默认值一致；不把 missing type 当未知角色。
             playable = collection > 0 and (
@@ -172,8 +250,7 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
             fallback = row.get("script", {}).get("transformInfo", {}).get("saveTransformDefault", 0)
             if fallback and fallback != sid and not row.get("appendPassive"):
                 append_fallbacks[sid] = fallback
-            extra = wiki.get(collection)
-            obtains = frozenset(extra.get("obtains", [])) if extra is not None else None
+            obtains = _live_obtains(row, wiki, live)
             servants[sid] = ServantMaster(
                 sid,
                 _name(row, mappings, "svt_names"),

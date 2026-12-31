@@ -48,7 +48,7 @@ _FIELDS = {
     "userSvtCommandCard": "svtId commandCardParam",
     "userClassBoardSquare": "classBoardBaseId classBoardSquareIds classBoardUnlockSquareIds",
     "userLogin": "totalLoginCount seqLoginCount",
-    "userGacha": "gachaId num",
+    "userGacha": "gachaId num createdAt",
     "userQuest": "questId questPhase clearNum challengeNum updatedAt",
     "userShop": "shopId num",
     "userSupportDeck": "supportDeckId name",
@@ -317,6 +317,11 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
                     for name, value in row.items()
                     if name in names and (value is not None or name in required)
                 }
+                if table == "userGacha" and "createdAt" in clean:
+                    # 仅早期公告核对使用分钟。保留原始 JSON 下载链路，不保存逐抽时刻。
+                    first = int(clean.pop("createdAt"))
+                    if 1438100000 <= first < 1546300800:
+                        clean["createdAt"] = first - first % 60
                 if table in {"userSvtLeader", "userSvtGrand"}:
                     # 嵌套字段只保留统计模型所支持的层级。
                     for slot in (1, 2, 3):

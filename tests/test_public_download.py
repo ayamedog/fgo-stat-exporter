@@ -28,6 +28,7 @@ def test_only_plain_public_image_urls_are_accepted(url):
     [
         (200, b"\x89PNG\r\n\x1a\nsynthetic-image", 32, None),
         (302, b"", 32, "REPORT_IMAGE_DOWNLOAD_FAILED"),
+        (404, b"", 32, "REPORT_IMAGE_DOWNLOAD_FAILED"),
         (200, b"larger-than-limit", 4, "REPORT_IMAGE_TOO_LARGE"),
     ],
 )
@@ -40,6 +41,7 @@ def test_download_is_bounded_and_does_not_follow_redirects(
 ):
     import fgo_stat_core.infrastructure.public_download as module
 
+    monkeypatch.setattr(module, "_IMAGE_SOURCE_MODE", "cdn")
     original = httpx.AsyncClient
     requests = []
 
@@ -58,12 +60,11 @@ def test_download_is_bounded_and_does_not_follow_redirects(
             asyncio.run(task)
     else:
         assert asyncio.run(task) == body
-    assert {request.url.host for request in requests} <= {
-        "yx5679.com",
-        "static.atlasacademy.io",
-        "static.atlas.chaldea.center",
-        "other.invalid",
-    }
+    assert requests[0].url.host == "yx5679.com"
+    expected_hosts = {"yx5679.com"}
+    if expected == "REPORT_IMAGE_DOWNLOAD_FAILED":
+        expected_hosts.update({"static.atlas.chaldea.center", "static.atlasacademy.io"})
+    assert {request.url.host for request in requests} == expected_hosts
     assert all("Cookie" not in request.headers for request in requests)
     assert all("Authorization" not in request.headers for request in requests)
 
