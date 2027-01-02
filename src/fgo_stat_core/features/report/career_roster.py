@@ -227,6 +227,7 @@ def build_career_roster(
         raise CaptureError("MASTER_REGION_MISMATCH")
     if costs and master.revision.startswith("chaldea:"):
         revision = costs.revision
+        candidates: tuple[str, ...]
         if revision.startswith("sha256:"):
             candidates = (f"chaldea:{revision[:39]};", f"chaldea:{revision[7:]};")
         else:

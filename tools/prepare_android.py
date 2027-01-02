@@ -64,6 +64,7 @@ DATA = (
     "ui/career/draws-stats.css",
     "ui/career/gacha-pickups-cn.json",
     "ui/career/gacha-pickups-jp.json",
+    "ui/career/gacha-pickups-tw.json",
     "ui/career/fonts/MaShanZheng-Regular.woff2",
     "ui/career/arena.webp",
     "ui/career/atelier.webp",

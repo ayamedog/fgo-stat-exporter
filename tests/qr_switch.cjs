@@ -48,6 +48,8 @@ async function page(initial, hooks = {}) {
       return response(state);
     }
   };
+  element("import-region").children = ["", "CN", "JP", "TW"].map(value =>
+    Object.assign(element("region-" + value), {value, "aria-pressed":String(!value)}));
   vm.runInNewContext(source, context);
   await settle();
   return {element, radios, select, requests, timers,
@@ -120,7 +122,7 @@ async function run() {
       if (path === "/api/server") return new Promise(resolve => { resolveSwitch = resolve; });
     }});
     holdState = true;
-    const polling = view.timers.shift()();
+    const polling = view.timers.find(fn => fn.name === "poll")();
     await settle();
     const changing = view.change("android");
     await settle();
@@ -137,6 +139,30 @@ async function run() {
     await changing;
     assert.equal(view.posts().length, 1);
     assert.equal(view.element("start-button").disabled, false);
+    cases++;
+  }
+  {
+    const ready = {phase:"ready", source:"", has_qr:false, can_switch_server:false, generation:6};
+    const view = await page(ready, {fetch: path => path === "/api/import" && response(ready)});
+    view.element("tab-file").events.click();
+    const group = view.element("import-region");
+    const active = () => group.children.filter(b=>b["aria-pressed"]==="true").map(b=>b.value);
+    for (const button of group.children) {
+      button.events.click();
+      assert.deepEqual(active(), [button.value]);
+      const file = {name:"example.json", size:20};
+      view.element("capture-file").events.change({target:{files:[file]}});
+      const pending = view.element("start-button").events.click();
+      assert.equal(group.disabled, true);
+      await pending;
+      const request = view.posts().at(-1);
+      assert.equal(request.path, "/api/import");
+      assert.equal(request.options.headers["X-FGO-Import-Region"], button.value || undefined);
+      assert.equal(request.options.body, file);
+      assert.equal(group.disabled, false);
+      assert.deepEqual(active(), [""]);
+    }
+    assert.equal(view.posts().length, 4);
     cases++;
   }
   console.log(JSON.stringify({cases, both_directions: true, manual_generation: true,

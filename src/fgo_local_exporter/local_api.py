@@ -37,6 +37,7 @@ _CAREER_FILES = {
     "draws-stats.css": "text/css; charset=utf-8",
     "gacha-pickups-cn.json": "application/json; charset=utf-8",
     "gacha-pickups-jp.json": "application/json; charset=utf-8",
+    "gacha-pickups-tw.json": "application/json; charset=utf-8",
     "chaldea.webp": "image/webp",
     "sky.webp": "image/webp",
     "spark.webp": "image/webp",
@@ -342,7 +343,10 @@ def create_app(
         if request.headers.get("X-FGO-Consent") != "yes":
             raise ExportError("CONSENT_REQUIRED")
         raw = request.get_data(cache=False)
-        return operation(lambda: g.visitor.import_file(raw, request.headers.get("X-FGO-Server")))
+        hint = request.headers.get("X-FGO-Import-Region", "")
+        return operation(
+            lambda: g.visitor.import_file(raw, request.headers.get("X-FGO-Server"), hint)
+        )
 
     @app.post("/api/server")
     def select_server():
@@ -372,6 +376,14 @@ def create_app(
                 return reply({"error": "QR_NOT_READY"}, 404)
             return Response(g.visitor.svg, content_type="image/svg+xml")
 
+    def pickup_snapshot():
+        getter = app.extensions.get("resource_manager_getter")
+        manager = getter() if callable(getter) else None
+        store = getattr(manager, "pickups", None)
+        if store is not None and (getattr(g.visitor, "preview", None) or {}).get("region") == "TW":
+            return store.taiwan.snapshot()
+        return store.snapshot() if store is not None else (0, {})
+
     @app.get("/api/gachas")
     def gacha_history():
         from fgo_stat_core.contracts.models import CaptureError
@@ -385,7 +397,7 @@ def create_app(
         page = request.args.get("page", "1")
         if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
             raise ExportError("DETAILS_QUERY_INVALID")
-        details, generation = g.visitor.gacha_history()
+        details, generation = g.visitor.gacha_history(*pickup_snapshot())
         try:
             value = gacha_page(
                 details,
@@ -411,7 +423,10 @@ def create_app(
         generation = request.args.get("generation", "")
         if set(request.args) != {"generation"} or not re.fullmatch(r"[0-9]{1,12}", generation):
             raise ExportError("DETAILS_QUERY_INVALID")
-        return Response(g.visitor.detail_image(int(generation), gacha_id), content_type="image/png")
+        return Response(
+            g.visitor.detail_image(int(generation), gacha_id, *pickup_snapshot()),
+            content_type="image/png",
+        )
 
     @app.post("/api/career")
     @app.post("/api/career/status")
@@ -444,13 +459,11 @@ def create_app(
     def gacha_draws():
         if request.args:
             raise ExportError("DETAILS_QUERY_INVALID")
-        getter = app.extensions.get("resource_manager_getter")
-        manager = getter() if callable(getter) else None
-        store = getattr(manager, "pickups", None)
-        revision, additions = store.snapshot() if store is not None else (0, {})
+        revision, additions = pickup_snapshot()
         data, generation = g.visitor.gacha_draws(revision, additions)
-        delta = additions.get(data.get("region"))
-        extra = {"pickup_delta": delta} if delta else {}
+        delta = None if data.get("region") == "TW" else additions.get(data.get("region"))
+        # 福袋名单只供本地匹配。浏览器只需要原有三项公开增量。
+        extra = {"pickup_delta": {k: v for k, v in delta.items() if k != "bags"}} if delta else {}
         return reply({**data, **extra, "pickup_version": revision, "generation": generation})
 
     @app.get("/api/gachas/face/<int:svt_id>.png")
@@ -474,7 +487,8 @@ def create_app(
             if not g.visitor.original:
                 raise ExportError("STATISTICS_NOT_READY")
             response = Response(g.visitor.original, content_type="application/json")
-            filename = "fgo-jp-original.json" if g.visitor.preview.get("region") == "JP" else (
+            region = g.visitor.preview.get("region")
+            filename = f"fgo-{region.lower()}-original.json" if region in ("JP", "TW") else (
                 f"fgo-cn-{g.visitor.server}-original.json"
             )
             response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'

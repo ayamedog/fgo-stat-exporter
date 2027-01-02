@@ -1,6 +1,7 @@
 """有界导入进程，统计数据和原始 JSON 分段通过匿名管道返回。"""
 
 import json
+import os
 import sys
 
 from fgo_local_exporter.errors import ExportError
@@ -20,7 +21,15 @@ def main():
         raw = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
         if not raw or len(raw) > 16 * 1024 * 1024:
             raise ExportError("INPUT_TOO_LARGE")
-        body, preview, original = prepare_capture(*decode_document(raw), allow_jp=True)
+        groups = None
+        if folder := os.environ.get("FGO_PICKUP_ROOT"):
+            from fgo_local_exporter.pickup_updates import PickupStore
+
+            groups = PickupStore(folder).counters.snapshot()[1]
+        body, preview, original = prepare_capture(
+            *decode_document(raw), allow_jp=True, allow_tw=True,
+            import_region=os.environ.get("FGO_IMPORT_REGION", ""), pickup_groups=groups,
+        )
         raw = None
         header = json.dumps(preview, ensure_ascii=False).encode()
         if len(header) > 32768 or len(body) > 32 * 1024 * 1024:

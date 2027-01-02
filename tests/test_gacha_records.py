@@ -311,3 +311,30 @@ def test_np5_does_not_depend_on_a_nonempty_delta_or_chaldea_row(capture, master,
         row = result["servants"][str(sid)]
         assert row["limited"] and row["copies"] == 5
         assert result["records"][0]["pulls"] == 288
+
+
+def test_history_and_image_follow_current_pickup_revision(app, capture):
+    from types import SimpleNamespace
+
+    client, _ = visitor(app)
+    current = import_data(app, client, capture)
+    builder = app.extensions["local_store"].builder
+    args = []
+    original = builder.gacha_history
+
+    def with_additions(data, *, additions):
+        args.append(additions)
+        return original(data)
+
+    builder.gacha_history = with_additions
+    state = [1, {"CN": {"bags": {"88": []}}}]
+    manager = SimpleNamespace(pickups=SimpleNamespace(snapshot=lambda: tuple(state)))
+    app.extensions["resource_manager_getter"] = lambda: manager
+    image = f"/api/gachas/101/image?generation={current.generation}"
+    assert get(client, "/api/gachas").status_code == 200
+    assert get(client, image).status_code == 200
+    assert len(args) == 1
+    state[:] = [2, {"CN": {"bags": {"88": [203200]}}}]
+    assert get(client, "/api/gachas").status_code == 200
+    assert get(client, image).status_code == 200
+    assert args == [{"CN": {"bags": {"88": []}}}, state[1]]

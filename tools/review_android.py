@@ -589,6 +589,16 @@ def verify_signature(java, apksigner_jar, apk, expected):
     return len(certificates) == 1 and certificates[0].lower() == expected
 
 
+def _declared_permissions(version_code):
+    if not isinstance(version_code, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", version_code):
+        return []
+    # 0.4.17 开始由 MainActivity 读取系统代理。清单必须与对应版本完全一致。
+    permissions = ["android.permission.INTERNET", "android.permission.WRITE_EXTERNAL_STORAGE"]
+    if int(version_code) >= 20:
+        permissions.insert(0, "android.permission.ACCESS_NETWORK_STATE")
+    return permissions
+
+
 def verify_android_metadata(aapt, apk, expected):
     required = {
         "application_id",
@@ -618,28 +628,29 @@ def verify_android_metadata(aapt, apk, expected):
     permissions = re.findall(r"(?m)^uses-permission(?:-sdk-\d+)?: name='([^']+)'", value)
     permission_lines = re.findall(r"(?m)^uses-permission(?:-sdk-\d+)?:.*$", value)
     implied_lines = re.findall(r"(?m)^uses-implied-permission:.*$", value)
+    declared = _declared_permissions(expected["version_code"])
+    ordinary = declared[:-1]
     if not (
-        len(package) == 1
+        declared
+        and expected["permissions"] == declared
+        and len(package) == 1
         and package[0]
         == (expected["application_id"], expected["version_code"], expected["version_name"])
         and minimum == [expected["min_sdk"]]
         and target == [expected["target_sdk"]]
         and sorted(permissions) == [
-            "android.permission.INTERNET",
+            *ordinary,
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
         ]
         and sorted(permission_lines) == [
-            "uses-permission: name='android.permission.INTERNET'",
+            *(f"uses-permission: name='{name}'" for name in ordinary),
             "uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='28'",
             "uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='28'",
         ]
         and implied_lines == [
             "uses-implied-permission: name='android.permission.READ_EXTERNAL_STORAGE' "
             "maxSdkVersion='28' reason='requested WRITE_EXTERNAL_STORAGE'"
-        ]
-        and expected["permissions"] == [
-            "android.permission.INTERNET", "android.permission.WRITE_EXTERNAL_STORAGE"
         ]
     ):
         return False
@@ -658,9 +669,10 @@ def verify_android_metadata(aapt, apk, expected):
         tree,
     )
     all_permission_nodes = re.findall(r"(?m)^\s*E: uses-permission(?:-sdk-\d+)?\b", tree)
-    if len(nodes) != 2 or len(all_permission_nodes) != 2:
+    if len(nodes) != len(declared) or len(all_permission_nodes) != len(declared):
         return False
     observed = []
+    public_names = {f'"{key}" (Raw: "{key}")': key for key in ordinary}
     for tag, block in nodes:
         attributes = re.findall(r"(?m)^      A: android:([^ (]+)\([^)]*\)=(.*)$", block)
         if tag != "uses-permission" or len(attributes) != len(block.splitlines()):
@@ -669,10 +681,10 @@ def verify_android_metadata(aapt, apk, expected):
         if len(fields) != len(attributes):
             return False
         name = fields.get("name", "")
-        if name == '"android.permission.INTERNET" (Raw: "android.permission.INTERNET")':
+        if name in public_names:
             if set(fields) != {"name"}:
                 return False
-            observed.append("android.permission.INTERNET")
+            observed.append(public_names[name])
         elif name == ('"android.permission.WRITE_EXTERNAL_STORAGE" '
                       '(Raw: "android.permission.WRITE_EXTERNAL_STORAGE")'):
             if (set(fields) != {"name", "maxSdkVersion"}
@@ -846,12 +858,13 @@ def _project_probes():
     return probes
 
 
-def _scan_source(payload, probes, *, allowed_span=None):
+def _scan_source(payload, probes, *, allowed_span=None, data_spans=()):
+    spans = (*data_spans, allowed_span) if allowed_span is not None else data_spans
     for probe in probes:
         start = 0
         while (position := payload.find(probe, start)) >= 0:
             end = position + len(probe)
-            if allowed_span is None or position < allowed_span[0] or end > allowed_span[1]:
+            if not any(start_pos <= position and end <= stop for start_pos, stop in spans):
                 fail("PROJECT_SOURCE_FOUND")
             start = position + 1
 
@@ -888,6 +901,96 @@ def _verified_report_css_span(content, full, prepared, sources):
     return start, start + len(styles[0])
 
 
+_PUBLIC_BANNERS = "fgo_stat_core/infrastructure/public_download.pyc"
+_PICKUP_MODULE = "fgo_stat_core/features/report/gacha_pickups.pyc"
+_PICKUP_FILES = {
+    region: f"fgo_local_exporter/ui/career/gacha-pickups-{region.lower()}.json"
+    for region in ("CN", "JP")
+}
+_TW_PICKUP_FILE = "fgo_local_exporter/ui/career/gacha-pickups-tw.json"
+# 已逐字核对的 0.5.2 / 0.5.3 公开封面映射。更换封面表需重新审核。
+_BANNER_TABLE_SHA256 = "b54a4a7f1eab91ee86ef094d8bbde0d4829e073cbd764d78a5acc5ae370e5917"
+
+
+def _public_pickup_tables(base):
+    page = (base / "fgo_local_exporter/ui/career/draws-stats.js").read_bytes()
+    marks = re.findall(rb"/\* BEGIN PICKUPS \*/(.*?)/\* END PICKUPS \*/", page, re.S)
+    if len(marks) != 1:
+        fail("PICKUP_INDEX_MISMATCH")
+    inline = json.loads(marks[0], object_pairs_hook=unique_object)
+    singles, rosters = {}, {}
+    for region, filename in _PICKUP_FILES.items():
+        obj = json.loads((base / filename).read_bytes(), object_pairs_hook=unique_object)
+        if set(obj) != {"pools", "meta", "svts", "bags"} or any(
+            obj[field] != inline[region][field] for field in ("pools", "meta", "svts")
+        ):
+            fail("PICKUP_INDEX_MISMATCH")
+        pools = obj["pools"]
+        if set(obj["bags"]) != {key for key, row in pools.items() if row[0] == 9}:
+            fail("PICKUP_INDEX_MISMATCH")
+        if any(
+            not isinstance(ids, list) or not ids or any(type(i) is not int or i <= 0 for i in ids)
+            for ids in obj["bags"].values()
+        ):
+            fail("PICKUP_INDEX_MISMATCH")
+        singles[region] = {k: row[1] for k, row in pools.items() if row[0] in (1, 8)}
+        rosters[region] = obj["bags"]
+    return singles, rosters
+
+
+def _taiwan_number_spans(content):
+    """台服独立表不嵌进脚本。仅两个经运行时校验的数字区段与原有公开数据重合。"""
+    from fgo_local_exporter.pickup_updates import _bundle
+
+    index = _bundle("TW")
+    spans = []
+    for section in ("pools", "bags"):
+        numbers = json.dumps(index[section], separators=(",", ":")).encode("ascii")
+        field = b'"' + section.encode("ascii") + b'":' + numbers
+        if content.count(field) != 1 or not re.fullmatch(rb'[0-9"\[\]{},:]+', numbers):
+            fail("PICKUP_INDEX_MISMATCH")
+        end = content.index(field) + len(field)
+        spans.append((end - len(numbers), end))
+    return tuple(spans)
+
+
+def _verified_data_spans(content, full, prepared, sources):
+    """仅认可已核实的公开表及编译模块中的精确数据区间。"""
+    prefix = APP_ARCHIVE + "!/"
+    if not full.startswith(prefix):
+        return ()
+    name = full[len(prefix):]
+    if name not in (_PUBLIC_BANNERS, _PICKUP_MODULE, _TW_PICKUP_FILE, *_PICKUP_FILES.values()):
+        return ()
+    base = prepared / "python"
+    if content != (base / name).read_bytes():
+        fail("APP_CONTENT_MISMATCH")
+    if name in (_TW_PICKUP_FILE, *_PICKUP_FILES.values()):
+        if content != _read_source(ROOT / "src" / name):
+            fail("PICKUP_INDEX_MISMATCH")
+        if name == _TW_PICKUP_FILE:
+            return _taiwan_number_spans(content)
+        _public_pickup_tables(base)
+        return ((0, len(content)),)
+    src = _read_source(sources[name])
+    verify_python_module(content, src, digest(src))
+    literals = [
+        s.encode("utf8") for s in read_stripped_pyc(content).co_consts if isinstance(s, str)
+    ]
+    if name == _PUBLIC_BANNERS:
+        tables = [v for v in literals if digest(v) == _BANNER_TABLE_SHA256]
+        if len(tables) != 1:
+            fail("BANNER_INDEX_MISMATCH")
+    else:
+        tables = [
+            json.dumps(data, separators=(",", ":")).encode()
+            for data in _public_pickup_tables(base)
+        ]
+    if any(literals.count(v) != 1 or content.count(v) != 1 for v in tables):
+        fail("PICKUP_INDEX_MISMATCH")
+    return tuple((content.index(v), content.index(v) + len(v)) for v in tables)
+
+
 def _verified_zipimport_marker(content, full):
     if (full != "assets/chaquopy/stdlib-common.imy!/zipimport.pyc"
             or digest(content) != ZIPIMPORT_SHA256):
@@ -915,6 +1018,21 @@ def _verify_zip_extras(name, depth, compression, header_offset, name_length, loc
     padding = (-(header_offset + 30 + name_length)) % alignment
     if len(local) != padding or any(local):
         fail("ZIP_EXTRA_UNREVIEWED")
+
+
+def _verify_archive_end(raw, cursor, boundary, central, depth, signing):
+    if cursor == boundary:
+        return
+    # SDK 35 的签名器可在最后一项和签名块之间补齐一页，核对位置、长度与每一个字节。
+    if (
+        depth != 0
+        or "7109871a" not in signing
+        or "42726577" not in signing
+        or central - boundary != 4096
+        or boundary - cursor != (-cursor) % 4096
+        or any(raw[cursor:boundary])
+    ):
+        fail("ZIP_UNREVIEWED_GAP")
 
 
 def _scan_private_patterns(payload):
@@ -1158,7 +1276,15 @@ def _scan_zip(
                     if (full == APP_ARCHIVE + "!/fgo_stat_core/infrastructure/report_ui/builder.pyc"
                             and any(probe in content for probe in probes)):
                         span = _verified_report_css_span(content, full, prepared, sources)
-                    _scan_source(content, probes, allowed_span=span)
+                    try:
+                        _scan_source(content, probes, allowed_span=span)
+                    except AuditError as error:
+                        if str(error) != "PROJECT_SOURCE_FOUND":
+                            raise
+                        spans = _verified_data_spans(content, full, prepared, sources)
+                        if not spans:
+                            raise
+                        _scan_source(content, probes, data_spans=spans)
             if full == PROFILE_ASSET and content != (prepared / PROFILE_ASSET).read_bytes():
                 fail("PROFILE_MISMATCH")
             if full in authorized:
@@ -1220,8 +1346,7 @@ def _scan_zip(
             if start != cursor or end < start:
                 fail("ZIP_UNREVIEWED_GAP")
             cursor = end
-        if cursor != boundary:
-            fail("ZIP_UNREVIEWED_GAP")
+        _verify_archive_end(raw, cursor, boundary, central, depth, signing)
 
 
 def _read_trusted(trusted, prepared, delivery):
@@ -1294,6 +1419,35 @@ def _check_tools(tools, expected):
     return identities
 
 
+def _verify_data_files(content, names):
+    """按上游版本表验证完整分片，镜像只允许省略技能详情这一片。"""
+    from fgo_local_exporter.resource_catalog import _check_live, _selected_files
+
+    version = content["data/version.json"]
+    try:
+        specs = _selected_files(json.loads(version, object_pairs_hook=unique_object))
+        expected = {spec["filename"] for spec in specs} | {"version.json"}
+        if "mappingData.1.json" not in names:
+            if not {"mappingData.2.json", "mappingData.3.json"} <= names:
+                fail("PUBLIC_RESOURCE_MISMATCH")
+            expected.remove("mappingData.1.json")
+        if "live-extra.json" in names:
+            _check_live(content["data/live-extra.json"], digest(version))
+            expected.add("live-extra.json")
+        if names != expected:
+            fail("PUBLIC_RESOURCE_MISMATCH")
+        for spec in specs:
+            name = spec["filename"]
+            if name not in expected:
+                continue
+            data = content["data/" + name]
+            upstream = hashlib.md5(data, usedforsecurity=False).hexdigest()
+            if len(data) != spec["bytes"] or not upstream.startswith(spec["upstream_md5"]):
+                fail("PUBLIC_RESOURCE_MISMATCH")
+    except (ExportError, KeyError, ValueError, TypeError, UnicodeError):
+        fail("PUBLIC_RESOURCE_MISMATCH")
+
+
 def _review_public_resources(
     prepared, reviewed_resources, *, profile_secret=(), extra_secret=(), probes=()
 ):
@@ -1361,36 +1515,7 @@ def _review_public_resources(
                         fail("PUBLIC_RESOURCE_MISMATCH")
                     allowed.add(target)
                 if group == "data":
-                    singles = {
-                        "version.json",
-                        "items.json",
-                        "entities.json",
-                        "mappingPatch.json",
-                        "classBoards.json",
-                        "grandGraphs.json",
-                        "constData.json",
-                        "baseSkills.json",
-                    }
-                    expected_names = set(singles)
-                    for part in (
-                        "servants",
-                        "craftEssences",
-                        "wars",
-                        "wiki.servants",
-                        "mappingData",
-                    ):
-                        matched = {
-                            name
-                            for name in group_names
-                            if re.fullmatch(re.escape(part) + r"\.[1-9][0-9]*\.json", name)
-                        }
-                        if not 1 <= len(matched) <= 64 or matched != {
-                            f"{part}.{index}.json" for index in range(1, len(matched) + 1)
-                        }:
-                            fail("PUBLIC_RESOURCE_MISMATCH")
-                        expected_names.update(matched)
-                    if group_names != expected_names:
-                        fail("PUBLIC_RESOURCE_MISMATCH")
+                    _verify_data_files(content, group_names)
                 elif group == "atlas-cn" and group_names != {
                     "mstGacha.json",
                     "mstGachaCNExtra.json",
@@ -1619,13 +1744,11 @@ def review_authorized_android(
         if app_actual != app_expected or PROFILE_ASSET not in actual:
             fail("APK_APP_SCOPE_MISMATCH")
         _verify_rebuilt_dex(dex_rebuilt_dir, manifest["dex_rebuilt"], actual)
-        expected_permissions = [
-            "android.permission.INTERNET",
-            "android.permission.WRITE_EXTERNAL_STORAGE",
-        ]
         metadata = manifest["android_metadata"]
+        expected_permissions = _declared_permissions(metadata.get("version_code"))
         if (
-            metadata.get("application_id") != "io.github.ayamedog.fgostats"
+            not expected_permissions
+            or metadata.get("application_id") != "io.github.ayamedog.fgostats"
             or metadata.get("permissions") != expected_permissions
         ):
             fail("APK_METADATA_MISMATCH")

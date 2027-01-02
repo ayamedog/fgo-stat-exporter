@@ -292,3 +292,15 @@ def test_unreviewed_file_prevents_nested_archive(
     with pytest.raises(RuntimeError, match="归档前安卓暂存范围|资源工作目录"):
         builder.main()
     assert not (output / "assets/public-resources.zip").exists()
+
+
+def test_desktop_release_rejects_update_only_resource_tree(builder, tmp_path):
+    """在线目录只有主表和通用图标，不能直接作为正式版的完整资源。"""
+    desktop = importlib.import_module("review_desktop")
+    assert desktop.check_required_fonts_and_native_resources is (
+        builder.check_required_fonts_and_native_resources
+    )
+    partial = {"resources": {"data/version.json": "a" * 64, "assets/class-1.png": "b" * 64}}
+    (tmp_path / "build-audit.json").write_text(json.dumps(partial), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="原生素材或字体缺失"):
+        desktop.review(tmp_path, tmp_path / "not-built.exe")

@@ -23,7 +23,7 @@ def _register_banners(data, classic, specs):
     from fgo_stat_core.infrastructure.report_assets import AssetSpec
 
     region = data["region"]
-    prefix = "jp-" if region == "JP" else ""
+    prefix = {"JP": "jp-", "TW": "tw-"}.get(region, "")
     labels = {}
 
     def register(gid, iid):
@@ -119,10 +119,25 @@ class ReportBuilder:
             digest.update((directory / "SOURCE_MANIFEST.json").read_bytes())
         return digest.hexdigest()[:16]
 
-    def master(self, region="CN"):
+    def _taiwan(self, additions=None):
+        from fgo_local_exporter.pickup_updates import pickup_index
+
+        if not additions and (store := getattr(self, "pickup_store", None)):
+            _, additions = store.taiwan.snapshot()
+        return pickup_index("TW", additions)
+
+    def master(self, region="CN", *, tw_index=None):
         from fgo_stat_core.infrastructure.report_master import load_report_master
 
         with self._master_lock:
+            if region == "TW":
+                table = tw_index or self._taiwan()
+                if table is not getattr(self, "_tw_index", None):
+                    self._master[region] = load_report_master(
+                        self.config.data_dir, self.config.data_dir, region="TW", tw_index=table
+                    )
+                    self._tw_index = table
+                return self._master[region]
             if region not in self._master:
                 directory = self.config.atlas_jp_dir if region == "JP" else self.config.atlas_dir
                 if directory is None:
@@ -151,7 +166,7 @@ class ReportBuilder:
             if self.revision() != self._revision:
                 raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
             snapshot = parse_capture(
-                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True, allow_tw=True
             )
             master = self.master(snapshot.region)
             report = build_report(
@@ -164,7 +179,11 @@ class ReportBuilder:
             data = build_career(
                 snapshot, master, report, self.career_costs(), include_supports=True
             )
-            specs = career_asset_specs(self.config.data_dir, data)
+            specs = career_asset_specs(
+                self.config.data_dir,
+                data,
+                **({"tw_gachas": master.gachas} if snapshot.region == "TW" else {}),
+            )
             classic_specs = plan_report_assets(
                 report, self.config.data_dir, native_support=False
             )
@@ -295,7 +314,7 @@ class ReportBuilder:
         if self.revision() != self._revision:
             raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
         snapshot = parse_capture(
-            raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+            raw, secrets.token_bytes(32), report_fields=True, allow_jp=True, allow_tw=True
         )
         master = self.master(snapshot.region)
         report = build_report(
@@ -344,17 +363,35 @@ class ReportBuilder:
         from zoneinfo import ZoneInfo
 
         from fgo_stat_core.features.capture_import.parser import parse_capture
-        from fgo_stat_core.features.report.gacha_records import build_gacha_history
+        from fgo_stat_core.features.report.gacha_records import (
+            build_gacha_history,
+            exchange_matches,
+            lucky_bag_matches,
+            lucky_bag_reviews,
+            taiwan_draw_index,
+        )
         from fgo_stat_core.infrastructure.public_download import banner_info
 
         try:
             if self.revision() != self._revision:
                 raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
             snapshot = parse_capture(
-                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+                raw,
+                secrets.token_bytes(32),
+                report_fields=True,
+                allow_jp=True,
+                allow_tw=True,
+                projected_bags=True,
             )
-            master = self.master(snapshot.region)
-            history = build_gacha_history(snapshot, master)
+            from fgo_local_exporter.pickup_updates import pickup_index
+
+            if snapshot.region == "TW":
+                index = self._taiwan(additions)
+                master = self.master("TW", tw_index=index)
+            else:
+                master = self.master(snapshot.region)
+                index = pickup_index(snapshot.region, additions)
+            history = build_gacha_history(snapshot, master, index=index)
         except ExportError:
             raise
         except Exception as error:
@@ -365,7 +402,9 @@ class ReportBuilder:
             ):
                 raise ExportError(code) from None
             raise ExportError("DETAILS_DATA_INVALID") from None
-        tz = ZoneInfo("Asia/Tokyo" if snapshot.region == "JP" else "Asia/Shanghai")
+        tz = ZoneInfo(
+            {"JP": "Asia/Tokyo", "TW": "Asia/Taipei", "CN": "Asia/Shanghai"}[snapshot.region]
+        )
         as_of_year = datetime.fromtimestamp(snapshot.captured_at, tz).year
         games = snapshot.tables.get("userGame", ())
         master_name = games[0]["name"] if games and isinstance(games[0].get("name"), str) else ""
@@ -406,14 +445,10 @@ class ReportBuilder:
                 "copies": copies.get(sid, 0) if has_collection else None,
             }
             for sid, svt in master.servants.items()
-            if svt.rarity == 5 and svt.playable
+            if svt.rarity == 5 and svt.playable and (snapshot.region != "TW" or svt.released)
         }
         # 新五星可能先于主字典出现在独立归属表。只取本区已验证的五星及账号实际持有数。
-        from fgo_local_exporter.pickup_updates import bundled_servants
-
-        delta = (additions or {}).get(history.region, {})
-        indexed = {**bundled_servants(history.region), **delta.get("svts", {})}
-        for key, info in indexed.items():
+        for key, info in index["svts"].items():
             if key not in servants and int(key) not in master.servants:
                 servants[key] = {
                     "name": info[5] or info[2],
@@ -428,11 +463,27 @@ class ReportBuilder:
                 servants[key]["story"] |= bool(info[4])
                 if info[3] or info[4]:
                     servants[key]["pending"] = False
+        bag_hits = lucky_bag_matches(snapshot, history, servants, rosters=index["bags"])
+        exchanges = exchange_matches(snapshot, master, copies, bag_hits)
+        bag_reviews = lucky_bag_reviews(
+            snapshot, history, servants, index["bags"], bag_hits, exchanges
+        )
+        for sid, sources in exchanges.items():
+            if str(sid) in servants:
+                servants[str(sid)]["exchanges"] = sources
+        for row in snapshot.tables.get("userSvtCollection", ()):
+            key = str(row["svtId"])
+            if key in servants and "pickupCopies" in row:
+                servants[key]["pickup"] = {
+                    "copies": row["pickupCopies"], "pools": list(row["pickupPoolIds"]),
+                }
         # 仅在本区目录缺少该池时传出早期记录分钟，不把它当作开池时间。
         first_seen = {
             row["gachaId"]: row["createdAt"] - row["createdAt"] % 60
             for row in snapshot.tables.get("userGacha", ())
-            if 1438100000 <= row.get("createdAt", 0) < 1546300800
+            if 1438100000 <= row.get("createdAt", 0) < (
+                snapshot.captured_at + 1 if snapshot.region == "TW" else 1546300800
+            )
         }
         records = [
             {
@@ -440,6 +491,8 @@ class ReportBuilder:
                 "name": r.name,
                 "kind": r.kind,
                 "pulls": r.pulls,
+                **({"bag_matches": bag_hits[r.gacha_id]} if r.gacha_id in bag_hits else {}),
+                **bag_reviews.get(r.gacha_id, {}),
                 "opened_at": r.opened_at,
                 "closed_at": r.closed_at,
                 "image_id": r.image_id,
@@ -454,10 +507,16 @@ class ReportBuilder:
         return {
             "region": history.region,
             "as_of_year": as_of_year,
+            "captured_at": history.captured_at,
             "master_name": master_name,
             "available": history.available,
             "records": records,
             "servants": servants,
+            **(
+                {"tw_index": taiwan_draw_index(index, history, first_seen)}
+                if history.region == "TW"
+                else {}
+            ),
         }
 
     def gacha_face_image(self, svt_id):
@@ -486,7 +545,8 @@ class ReportBuilder:
             raise ExportError("DETAILS_IMAGE_UNAVAILABLE")
         return path.read_bytes()
 
-    def gacha_history(self, raw):
+    def gacha_history(self, raw, *, additions=None):
+        from fgo_local_exporter.pickup_updates import pickup_index
         from fgo_stat_core.features.capture_import.parser import parse_capture
         from fgo_stat_core.features.report.gacha_records import build_gacha_history
 
@@ -494,9 +554,15 @@ class ReportBuilder:
             if self.revision() != self._revision:
                 raise ExportError("REPORT_ENGINE_RESTART_REQUIRED")
             snapshot = parse_capture(
-                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True, allow_tw=True
             )
-            return build_gacha_history(snapshot, self.master(snapshot.region))
+            if snapshot.region == "TW":
+                index = self._taiwan(additions)
+                return build_gacha_history(snapshot, self.master("TW", tw_index=index), index=index)
+            return build_gacha_history(
+                snapshot, self.master(snapshot.region),
+                index=pickup_index(snapshot.region, additions),
+            )
         except ExportError:
             raise
         except Exception as error:
@@ -520,7 +586,7 @@ class ReportBuilder:
         kind, cover = banner_info(details.region, gacha_id, record.image_id)
         if kind == "reserved" or (not record.image_id and not cover):
             raise ExportError("DETAILS_IMAGE_UNAVAILABLE")
-        prefix = "jp-" if details.region == "JP" else ""
+        prefix = {"JP": "jp-", "TW": "tw-"}.get(details.region, "")
         name = (f"banner-{prefix}image-{record.image_id}.png" if record.image_id
                 else f"banner-{gacha_id}.png")
         url = cover if not record.image_id else (
@@ -563,7 +629,7 @@ class ReportBuilder:
             if cancelled.is_set():
                 raise ExportError("CANCELLED")
             snapshot = parse_capture(
-                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True
+                raw, secrets.token_bytes(32), report_fields=True, allow_jp=True, allow_tw=True
             )
             master = self.master(snapshot.region)
             checkpoint("calculating")
@@ -645,8 +711,10 @@ class ReportBuilder:
 
             for old, new in labels.items():
                 source = source.replace(old, new)
-            if snapshot.region == "JP":
-                source = source.replace("FGO CN ", "FGO JP ").replace("FGO / CN ", "FGO / JP ")
+            if snapshot.region in ("JP", "TW"):
+                source = source.replace("FGO CN ", f"FGO {snapshot.region} ").replace(
+                    "FGO / CN ", f"FGO / {snapshot.region} "
+                )
             # 仅通过本机会话接口提供当前报告白名单内的图片。
             source = source.replace(
                 'src="' + self.config.asset_dir.resolve().as_uri() + "/", 'src="assets/'

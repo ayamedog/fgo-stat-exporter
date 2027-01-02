@@ -185,7 +185,7 @@ def _plan(
             add(f"equip-{cid}.png", equip.get(str(cid)) if isinstance(equip, dict) else None)
     if report.gachas.value:
         region = report.metadata.region
-        prefix = "jp-" if region == "JP" else ""
+        prefix = {"JP": "jp-", "TW": "tw-"}.get(region, "")
         for entry in report.gachas.value.all_time[:3] + report.gachas.value.selected_pool_year[:3]:
             banner_id = entry.banner_image_id
             if banner_id:

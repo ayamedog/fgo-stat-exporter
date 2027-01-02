@@ -16,9 +16,11 @@ from fgo_stat_core.contracts.report_master import (
     QuestGroup,
     QuestMaster,
     ReportMasterData,
+    ServantExchange,
     ServantMaster,
     SkillMaster,
 )
+from fgo_stat_core.features.report.gacha_pickups import exchange_targets
 
 __all__ = ["load_report_master"]
 
@@ -40,7 +42,7 @@ def _read(root: Path, name: str, manifest: dict[str, Any]) -> Any:
 def _live_extra(root: Path, manifest: dict[str, Any], region: str) -> dict[str, Any]:
     """只读与基础字典同版本的本区快照。未安装补表的旧资源包继续可用。"""
     empty: dict[str, Any] = {"items": [], "servants": [], "released": [], "obtains": {}}
-    if not manifest.get("files"):
+    if region == "TW" or not manifest.get("files"):
         return empty
     names = {row["filename"]: row for row in manifest["files"]}
     if "live-extra.json" in names:
@@ -197,24 +199,57 @@ def _passive_overrides(row: dict[str, Any]) -> dict[int, tuple[int, ...]]:
     return result
 
 
+def taiwan_catalog(index: dict[str, Any]) -> ReportMasterData:
+    """从已校验的台服资源取卡池。零时间表示仅有历史档案，不能参加效率榜。"""
+    public = index["tw"]
+    if not (index["meta"].keys() == public["gachas"].keys() == index["pools"].keys()):
+        raise CaptureError("MASTER_DATA_INVALID")
+    gachas: dict[int, GachaMaster] = {}
+    solo: dict[int, int] = {}
+    for key, (kind, image) in public["gachas"].items():
+        start, end, name = index["meta"][key]
+        gid = int(key)
+        if not (gid > 0 and kind in (1, 3, 5, 7) and image >= 0 and name
+                and (0 < start < end or start == end == 0)):
+            raise CaptureError("MASTER_DATA_INVALID")
+        gachas[gid] = GachaMaster(gid, name, kind, start, end, image)
+        lineup = index["pools"][key]
+        if start and len(lineup) == 2 and lineup[0] == 1:
+            solo[gid] = lineup[1]
+    digest = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()[:16]
+    return ReportMasterData("tw:" + digest, 0, gachas=gachas, region="TW", solo_pickups=solo)
+
+
 def load_report_master(
-    data_dir: Path, atlas_dir: Path, *, region: Literal["CN", "JP"] = "CN"
+    data_dir: Path, atlas_dir: Path, *, region: Literal["CN", "JP", "TW"] = "CN",
+    tw_index: dict[str, Any] | None = None,
 ) -> ReportMasterData:
     """目录只能由本机资源模块提供；导入文件不能指定路径或清单。"""
     try:
-        return _load(data_dir, atlas_dir, region)
+        return _load(data_dir, atlas_dir, region, tw_index)
     except CaptureError:
         raise
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         raise CaptureError("MASTER_DATA_INVALID") from None
 
 
-def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> ReportMasterData:
+def _load(
+    data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP", "TW"],
+    tw_index: dict[str, Any] | None = None,
+) -> ReportMasterData:
     manifest = json.loads((data_dir / "SOURCE_MANIFEST.json").read_bytes())
-    atlas_manifest = json.loads((atlas_dir / "SOURCE_MANIFEST.json").read_bytes())
+    catalog = None
+    atlas_manifest: dict[str, Any]
+    if region == "TW":
+        if not tw_index:
+            raise CaptureError("MASTER_DATA_INVALID")
+        catalog = taiwan_catalog(tw_index)
+        atlas_manifest = {"region": "TW", "atlas_info": {"hash": catalog.revision[3:]}}
+    else:
+        atlas_manifest = json.loads((atlas_dir / "SOURCE_MANIFEST.json").read_bytes())
     revision = manifest.get("data_revision", manifest.get("data_commit", ""))
     if (
-        region not in {"CN", "JP"}
+        region not in {"CN", "JP", "TW"}
         or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision)
         or atlas_manifest["region"] != region
     ):
@@ -224,6 +259,9 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
         mappings.update(_read(data_dir, filename, manifest))
     _merge(mappings, _read(data_dir, "mappingPatch.json", manifest))
     released = set(mappings["entity_release"]["CN"]) if region == "CN" else set()
+    if region == "TW" and tw_index:
+        released.update(mappings["entity_release"].get("TW", ()))
+        released.update(tw_index["tw"]["released"])
     live = _live_extra(data_dir, manifest, region)
     if region == "CN":
         released.update(live["released"])
@@ -284,20 +322,23 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
                 "svtEquipFriendShip" in row.get("flags", []),
                 region == "JP" or sid in released,
             )
-    gachas: dict[int, GachaMaster] = {}
-    for filename in (
-        ("mstGacha.json", "mstGachaCNExtra.json") if region == "CN" else ("mstGacha.json",)
-    ):
-        for row in _read(atlas_dir, filename, atlas_manifest):
-            sid = row["id"]
-            gachas[sid] = GachaMaster(
-                sid,
-                _name(row, mappings, "summon_names"),
-                row["type"],
-                row["openedAt"],
-                row["closedAt"],
-                row.get("imageId", 0),
-            )
+    if catalog:
+        gachas = catalog.gachas
+    else:
+        gachas = {}
+        for filename in (
+            ("mstGacha.json", "mstGachaCNExtra.json") if region == "CN" else ("mstGacha.json",)
+        ):
+            for row in _read(atlas_dir, filename, atlas_manifest):
+                sid = row["id"]
+                gachas[sid] = GachaMaster(
+                    sid,
+                    _name(row, mappings, "summon_names"),
+                    row["type"],
+                    row["openedAt"],
+                    row["closedAt"],
+                    row.get("imageId", 0),
+                )
     quests: dict[int, QuestMaster] = {}
     for filename in _part_names(manifest, "wars"):
         for war in _read(data_dir, filename, manifest):
@@ -343,7 +384,17 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
                     quests[sid] = QuestMaster(
                         sid, _name(row, mappings, "quest_names"), group, ignore, raid and not ignore
                     )
-    shops = {r["id"]: r["shopType"] for r in _read(atlas_dir, "mstShop.json", atlas_manifest)}
+    shop_rows = [] if region == "TW" else _read(atlas_dir, "mstShop.json", atlas_manifest)
+    if region == "TW" and tw_index:
+        shops = {int(k): v for k, v in tw_index["tw"]["shops"].items()}
+    else:
+        shops = {r["id"]: r["shopType"] for r in shop_rows}
+    exchanges = {}
+    for key, product in exchange_targets(region, shop_rows, shops).items():
+        target = servants.get(product[0])
+        if target and target.playable and target.released and target.rarity == 5:
+            exchanges[key] = ServantExchange(*product)
+    del shop_rows
     entities = _read(data_dir, "entities.json", manifest)
     entity_ids = frozenset(
         int(row["id"])
@@ -457,4 +508,6 @@ def _load(data_dir: Path, atlas_dir: Path, region: Literal["CN", "JP"]) -> Repor
         class_icon_ids,
         grail_frame_types,
         region=region,
+        servant_exchanges=exchanges,
+        **({"solo_pickups": catalog.solo_pickups} if catalog else {}),
     )

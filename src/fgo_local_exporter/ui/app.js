@@ -1,4 +1,70 @@
 "use strict";
+// 同一代只重取本站的二维码图片。切服、取消或过期后，旧请求不能恢复旧码。
+function qrDisplay($) {
+  const image = $("qr-image"), badge = $("qr-badge"), empty = $("qr-empty"), reload = $("qr-reload");
+  let generation = null, timer = null, attempt = 0, sequence = 0;
+
+  function stop() {
+    sequence++;
+    if (timer != null) window.clearTimeout(timer);
+    timer = null;
+    image.onload = image.onerror = null;
+  }
+  function clear() {
+    stop();
+    generation = null;
+    image.hidden = badge.hidden = true;
+    image.removeAttribute("src");
+    empty.hidden = false;
+    if (reload) reload.hidden = true;
+  }
+  function load() {
+    stop();
+    const request = sequence;
+    badge.hidden = true;
+    empty.hidden = true;
+    image.hidden = false;
+    if (reload) reload.hidden = true;
+    image.onload = () => {
+      if (request !== sequence) return;
+      stop();
+      badge.hidden = false;
+      if (reload) reload.hidden = false;
+    };
+    const failed = () => {
+      if (request !== sequence) return;
+      stop();
+      image.hidden = true;
+      image.removeAttribute("src");
+      empty.hidden = false;
+      const retry = attempt < 2;
+      empty.querySelector("b").textContent = retry ? "二维码加载失败，正在重试…" : "二维码图片加载失败";
+      empty.querySelector("p").textContent = retry ? "请稍候" : "请检查网络后重新加载。过期后请重新生成。";
+      if (retry) {
+        const waiting = sequence;
+        timer = window.setTimeout(() => { if (waiting === sequence) load(); }, [500, 1500][attempt++]);
+      } else if (reload) reload.hidden = false;
+    };
+    image.onerror = failed;
+    timer = window.setTimeout(failed, 6500);
+    image.referrerPolicy = "no-referrer";
+    image.src = "/api/qr.svg?generation=" + generation + "&image=" + request;
+  }
+  reload?.addEventListener("click", () => {
+    if (generation == null || reload.hidden) return;
+    attempt = 0;
+    load();
+  });
+  function show(id) {
+    if (id === generation) return;
+    clear();
+    generation = id;
+    attempt = 0;
+    load();
+  }
+  return {show, clear};
+}
+
 // 验证组件在无同源权限的 iframe 中运行，登录凭据不传给该页面。
 const FgoCaptchaIsolation = (() => {
   const text = value => typeof value === "string" && value.length > 0 && value.length <= 1024 &&
@@ -61,6 +127,32 @@ const FgoCaptchaIsolation = (() => {
 })();
 (() => {
   const $ = id => document.getElementById(id);
+  const importRegionGroup = document.getElementById("import-region");
+  const importRegionButtons = importRegionGroup?.children || [];
+  let importRegion = "";
+  function setImportRegion(region = "") {
+    importRegion = region;
+    for (const button of importRegionButtons) {
+      button.setAttribute("aria-pressed", String(button.value === region));
+    }
+  }
+  for (const button of importRegionButtons) {
+    button.addEventListener("click", () => setImportRegion(button.value));
+  }
+  let importGeneration = null;
+  function finishFileImport(value) {
+    if (importGeneration === null) return false;
+    const same = value.generation === importGeneration;
+    if (same && value.phase === "filtering_statistics") return false;
+    importGeneration = null;
+    setImportRegion();
+    // 判区发生在后台解析阶段。选错时保留浏览器的文件选择，改选后可直接重试。
+    if (same && value.error === "STATISTICS_REGION_UNSUPPORTED") return false;
+    document.getElementById("capture-file").value = "";
+    document.getElementById("file-name").textContent = "选择你的统计或登录响应文件";
+    document.getElementById("file-detail").textContent = "JSON / TXT / GZIP 等 · 最大 16 MB";
+    return true;
+  }
   const csrf = document.querySelector('meta[name="fgo-csrf"]').content;
   const busy = new Set(["generating", "waiting_scan", "waiting_confirm", "password_authenticating", "password_verification", "game_handoff", "game_initialization", "fetching_statistics", "filtering_statistics"]);
   const errors = {
@@ -81,13 +173,13 @@ const FgoCaptchaIsolation = (() => {
     SERVER_SELECTION_REQUIRED: "请先选择角色所在的 iOS 或安卓服务器。",
     INPUT_TOO_LARGE: "文件为空或超过 16 MB，请选择登录响应或已过滤的统计文件。",
     IMPORT_TIMEOUT: "文件解析超时，请使用本工具导出的 JSON，或检查文件是否完整。",
-    IMPORT_INVALID: "无法识别这个文件，请提供国服、日服登录响应或本工具的统计 JSON。",
+    IMPORT_INVALID: "无法识别这个文件，请提供国服、日服、台服登录响应或本工具的统计 JSON。",
     STATISTICS_LOGIN_REQUIRED: "文件不是成功的游戏登录响应，请检查是否选对文件。",
-    STATISTICS_REGION_UNSUPPORTED: "目前支持 FGO 国服和日服统计文件，请检查文件所属区服。",
+    STATISTICS_REGION_UNSUPPORTED: "文件与所选区服不符，或暂不支持该区服。请选择「自动」或与文件对应的国服、日服、台服后重试。",
     STATISTICS_CORE_TABLES_MISSING: "文件缺少角色、从者或图鉴等必要统计表，请换用完整登录响应。",
     STATISTICS_NOT_READY: "统计尚未就绪或已过期，请重新扫码或导入文件。",
     REPORT_NOT_CONFIGURED: "统计资源尚未就绪，请检查或修复字典。",
-    REPORT_REGION_NOT_CONFIGURED: "日服字典尚未就绪，请检查资源更新后重新生成。",
+    REPORT_REGION_NOT_CONFIGURED: "对应区服的字典尚未就绪，请检查资源更新后重新生成。",
     MASTER_REGION_MISMATCH: "统计文件与字典区服不一致，请检查资源更新。",
     REPORT_ENGINE_RESTART_REQUIRED: "统计模块已更新，请重启程序后继续生成统计图。",
     REPORT_QUEUE_TIMEOUT: "报告队列暂时繁忙，请稍后重试。",
@@ -103,7 +195,8 @@ const FgoCaptchaIsolation = (() => {
     REQUEST_REJECTED: "请求校验未通过，请重新启动程序。",
     NETWORK_UNAVAILABLE: "本机接口暂时不可用，请重启程序后重试。"
   };
-  let mode = "qr", selectedFile = null, current = null, pending = false, qrGeneration = -1;
+  let mode = "qr", selectedFile = null, current = null, pending = false;
+  const qrView = qrDisplay($);
   let shownReport = "", imageBusy = false, blobUrls = [], frameHeight = 0;
   let countdownEndsAt = 0;
   let sessionEpoch = 0;
@@ -117,10 +210,16 @@ const FgoCaptchaIsolation = (() => {
   function updateCountdown() {
     const seconds = Math.max(0, Math.ceil((countdownEndsAt - performance.now()) / 1000));
     if (current?.download_ready) $("data-remaining").textContent = remaining(seconds);
+    if (current?.has_qr && current.remaining_seconds != null && seconds === 0) {
+      qrView.clear();
+      $("qr-empty").querySelector("b").textContent = "二维码已过期";
+      $("qr-empty").querySelector("p").textContent = "请重新生成二维码";
+      return;
+    }
     if (current?.has_qr) $("qr-badge").textContent = current.phase === "waiting_confirm" ? "已扫码，请在手机确认" : `${current.server_name} · ${remaining(seconds)}`;
   }
   const mobileSaving = () => window.matchMedia("(pointer: coarse), (max-width: 740px)").matches;
-  const date = (value, region) => value ? new Intl.DateTimeFormat("zh-CN", {timeZone:region === "JP" ? "Asia/Tokyo" : "Asia/Shanghai", year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}).format(new Date(value * 1000)) : "未提供";
+  const date = (value, region) => value ? new Intl.DateTimeFormat("zh-CN", {timeZone:region === "TW" ? "Asia/Taipei" : region === "JP" ? "Asia/Tokyo" : "Asia/Shanghai", year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}).format(new Date(value * 1000)) : "未提供";
 
   async function api(path, options = {}) {
     try {
@@ -143,6 +242,8 @@ const FgoCaptchaIsolation = (() => {
   }
   function controls() {
     const working = pending || cancelInFlight || (current && busy.has(current.phase));
+    if (importRegionGroup) importRegionGroup.disabled = !!working;
+    $("capture-file").disabled = pending || importGeneration !== null;
     const switchable = mode === "qr" && current?.can_switch_server && $("consent").checked;
     document.querySelectorAll('input[name="server"]').forEach(input => { input.disabled = pending || (!!working && !switchable); });
     for (const item of ["qr", "password", "file"]) $("tab-" + item).disabled = current?.phase === "password_verification" || cancelInFlight;
@@ -166,8 +267,7 @@ const FgoCaptchaIsolation = (() => {
     if (!$("consent").checked) { showError("CONSENT_REQUIRED"); controls(); return; }
     pending = true; sessionEpoch++; controls();
     $("error-box").hidden = true;
-    qrGeneration = -1; $("qr-image").hidden = true; $("qr-image").removeAttribute("src");
-    $("qr-badge").hidden = true; $("qr-empty").hidden = false;
+    qrView.clear();
     $("qr-empty").querySelector("b").textContent = "正在切换区服…";
     try {
       render(await post("/api/server", {server:selected, generation:current.generation}));
@@ -226,6 +326,7 @@ const FgoCaptchaIsolation = (() => {
       render(state);
       selectedFile = null;
       $("capture-file").value = "";
+      setImportRegion();
     } finally {
       cancelInFlight = false;
       controls();
@@ -316,6 +417,7 @@ const FgoCaptchaIsolation = (() => {
     if (cancelInFlight && value.phase !== "cleared") return;
     if (current && value.generation < current.generation) return;
     current = value;
+    if (finishFileImport(value)) selectedFile = null;
     if (value.phase !== "password_verification" ||
         (verification && verification.generation !== value.generation)) stopVerification();
     if (value.phase === "password_verification" && !verification) {
@@ -336,15 +438,10 @@ const FgoCaptchaIsolation = (() => {
     $("status-line").className = "status-line" + (busy.has(value.phase) ? " busy" : value.phase === "complete" ? " complete" : value.phase === "error" ? " error" : "");
     $("live-tag").textContent = value.phase === "complete" ? "数据就绪" : busy.has(value.phase) ? "正在读取" : value.phase === "expired" ? "已过期" : "等待数据";
     $("live-tag").className = "live-tag" + (value.phase === "complete" ? " complete" : "");
-    if (value.has_qr) {
-      if (qrGeneration !== value.generation) {
-        $("qr-image").src = `/api/qr.svg?generation=${value.generation}`;
-        qrGeneration = value.generation;
-      }
-      $("qr-image").hidden = false; $("qr-empty").hidden = true; $("qr-badge").hidden = false;
+    if (value.has_qr && value.remaining_seconds !== 0) {
+      qrView.show(value.generation);
     } else {
-      $("qr-image").hidden = true; $("qr-image").removeAttribute("src");
-      $("qr-empty").hidden = false; $("qr-badge").hidden = true; qrGeneration = -1;
+      qrView.clear();
       $("qr-empty").querySelector("b").textContent = value.phase === "expired" ? "二维码已过期" : value.phase === "cleared" && value.server ? "原二维码已取消" : "你的二维码会显示在这里";
       $("qr-empty").querySelector("p").textContent = value.phase === "cleared" && value.server ? "请点击下方“生成二维码”" : "选择区服，阅读下方说明后生成";
     }
@@ -356,7 +453,7 @@ const FgoCaptchaIsolation = (() => {
     if (complete) {
       const p = value.preview;
       $("account-name").textContent = p.name;
-      $("account-server").textContent = value.server_name + (value.source === "file" ? " · 自动识别" : "");
+      $("account-server").textContent = value.server_name + (value.source === "file" ? (p.manual_region ? " · 手动指定" : " · 自动识别") : "");
       $("account-level").textContent = p.level == null ? "等级未提供" : `Lv. ${p.level}`;
       $("captured-at").textContent = date(p.captured_at, p.region);
       $("table-count").textContent = `${p.original_tables ?? Object.keys(p.tables).length} 张数据表`;
@@ -390,7 +487,7 @@ const FgoCaptchaIsolation = (() => {
     finally { window.setTimeout(poll, 2000); }
   }
   function chooseFile(file) {
-    if (!file) return;
+    if (!file || $("capture-file").disabled) return;
     if (!file.size || file.size > 16 * 1024 * 1024) { showError("INPUT_TOO_LARGE"); return; }
     selectedFile = file;
     $("file-name").textContent = file.name;
@@ -409,10 +506,10 @@ const FgoCaptchaIsolation = (() => {
         $("password-secret").value = "";
         render(await api("/api/password", {method:"POST", headers:{"Content-Type":"application/json"}, body}));
       } else if (selectedFile) {
-        render(await api("/api/import", {method:"POST", headers:{"Content-Type":"application/octet-stream", "X-FGO-Consent":"yes", "X-FGO-Server":server()}, body:selectedFile}));
-        selectedFile = null; $("capture-file").value = "";
-        $("file-name").textContent = "文件已提交，可在完成后重新选择";
-        $("file-detail").textContent = "已在本机读取，下载时保留原始 JSON";
+        const result = await api("/api/import", {method:"POST", headers:{"Content-Type":"application/octet-stream", "X-FGO-Consent":"yes", "X-FGO-Server":server(),
+          ...(importRegion ? {"X-FGO-Import-Region":importRegion} : {})}, body:selectedFile});
+        importGeneration = result.generation;
+        render(result);
       }
     } catch (error) { showError(error.code); }
     finally { pending = false; controls(); }
@@ -514,7 +611,7 @@ const FgoCaptchaIsolation = (() => {
         const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .94));
         canvas.width = canvas.height = 1;
         if (version !== shownReport) throw new Error("记录已清除或更新，请使用当前报告。");
-        const prefix = current.preview?.region === "JP" ? "fgo-jp" : `fgo-cn-${current.server}`;
+        const prefix = ["TW","JP"].includes(current.preview?.region) ? "fgo-" + current.preview.region.toLowerCase() : `fgo-cn-${current.server}`;
         const name = `${prefix}-report${segmented ? "-" + String(i + 1).padStart(2, "0") : ""}.jpg`;
         await offerImage(blob, name, segmented ? `下载第 ${i + 1} 段` : "下载完整长图", !segmented && !mobile, mobile, version);
       }

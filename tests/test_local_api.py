@@ -311,3 +311,26 @@ def test_qr_uses_selected_game_server_and_drops_auth(monkeypatch, capture):
         assert session.export == expected
     finally:
         app.extensions["local_store"].close()
+
+
+@pytest.mark.parametrize("mobile", [False, True])
+@pytest.mark.parametrize("region", ["CN", "JP", "TW"])
+def test_file_region_is_per_import_and_does_not_change_download(mobile, region, capture):
+    from fgo_local_exporter.mobile import bounded_import
+
+    game = capture["cache"]["replaced"]["userGame"][0]
+    if region != "CN":
+        game["friendCode"] = "123456789"
+    if region == "TW":
+        game["rkchannel"] = 1000
+    app = create_app(importer=bounded_import if mobile else None, mobile=mobile, cleanup=False)
+    try:
+        client, owner = visitor(app)
+        for hint in (region, ""):
+            headers = {**owner, "X-FGO-Import-Region": hint} if hint else owner
+            state = import_capture(client, headers, capture)
+            assert state["phase"] == "complete" and state["preview"]["region"] == region
+            assert bool(state["preview"].get("manual_region")) == bool(hint)
+            assert get(client, "/api/export").data == json.dumps(capture).encode()
+    finally:
+        app.extensions["local_store"].close()

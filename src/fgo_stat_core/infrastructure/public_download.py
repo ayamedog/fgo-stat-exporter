@@ -181,7 +181,7 @@ class PublicImageDownloader:
         if routes and _IMAGE_SOURCE_MODE == "cdn":
             mirror_path = path
             cdn_url = None
-            match = re.fullmatch(r"/(CN|JP)/SummonBanners/img_summon_(\d+)\.png", path)
+            match = re.fullmatch(r"/(CN|JP|TW)/SummonBanners/img_summon_(\d+)\.png", path)
             if match:
                 cover = _banner_index()[1].get((match[1], int(match[2])))
                 if cover == "":

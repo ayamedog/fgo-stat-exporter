@@ -1,14 +1,17 @@
-"""登录响应白名单提取；日服由调用方明确启用，账号标识按区服隔离。"""
+"""登录响应白名单提取；日服和台服由调用方明确启用，账号标识按区服隔离。"""
 
 import hashlib
 import hmac
 import json
-import re
-from typing import Literal, cast
+from typing import cast
 
 from fgo_stat_core.contracts.models import CaptureError, Limits, Snapshot, TableRows, Value
 from fgo_stat_core.features.capture_import.decoder import decode_capture
-from fgo_stat_core.features.capture_import.fields import field_error, validate_capture_field
+from fgo_stat_core.features.capture_import.fields import (
+    capture_region,
+    field_error,
+    validate_capture_field,
+)
 from fgo_stat_core.features.capture_import.schema import (
     REPORT_SCHEMA_VERSION,
     REPORT_TABLES,
@@ -123,6 +126,8 @@ def parse_capture(
     *,
     report_fields: bool = False,
     allow_jp: bool = False,
+    allow_tw: bool = False,
+    projected_bags: bool = False,
 ) -> Snapshot:
     if len(key) < 32:
         raise CaptureError("CONFIG_INVALID")
@@ -156,27 +161,7 @@ def parse_capture(
     if len(games) != 1:
         raise CaptureError("ACCOUNT_AMBIGUOUS")
     game = games[0]
-    # 与固定版 Chaldea 区服判定保持一致；不保存这些判定原值。
-    friend_code = cast(
-        str, validate_capture_field("userGame", "friendCode", game.get("friendCode"))
-    )
-    channel = (
-        validate_capture_field("userGame", "rkchannel", game["rkchannel"])
-        if game.get("rkchannel") is not None
-        else None
-    )
-    if (
-        not isinstance(friend_code, str)
-        or not friend_code.isascii()
-        or not friend_code.isdigit()
-        or not re.fullmatch(r"(?:[0-9]{9}|[0-9]{12,20})", friend_code)
-        or channel == 1000
-        or "globalUser" in replaced
-    ):
-        raise CaptureError("REGION_UNSUPPORTED")
-    region: Literal["CN", "JP"] = "JP" if len(friend_code) == 9 else "CN"
-    if region == "JP" and not allow_jp:
-        raise CaptureError("REGION_UNSUPPORTED")
+    region = capture_region(cache, game, allow_jp=allow_jp, allow_tw=allow_tw)
     account_id = str(validate_capture_field("userGame", "userId", game.get("userId")))
     account = pseudonym(key, "game:" + region, account_id)
     tables: dict[str, TableRows] = {}
@@ -224,6 +209,32 @@ def parse_capture(
                 output_row[field.name] = _extract(
                     table_name, field, input_row[field.name], key, account
                 )
+            # 仅抽卡页面读取 export_statistics 从白名单副本计算的标记。
+            # 普通抓包和机器人导入不信任此字段，也不把它登记为游戏字段。
+            if projected_bags and report_fields:
+                keys_to_copy: tuple[str, ...]
+                if table_name in {"userSvt", "userSvtStorage"}:
+                    keys_to_copy = ("sameSecondBagId", "inferredBagId")
+                elif table_name == "userSvtCoin":
+                    keys_to_copy = (
+                        "sameSecondBagId", "coinMatchMinute", "coinFirstDay", "coinLastDay"
+                    )
+                else:
+                    keys_to_copy = ()
+                for marker in keys_to_copy:
+                    value = input_row.get(marker)
+                    if type(value) is int and 0 < value < 10**20:
+                        output_row[marker] = value
+                if table_name == "userSvtCollection":
+                    copies = input_row.get("pickupCopies")
+                    pools = input_row.get("pickupPoolIds")
+                    if (
+                        type(copies) is int and 0 <= copies < 10**20
+                        and isinstance(pools, list) and pools
+                        and all(type(g) is int and 0 < g < 10**20 for g in pools)
+                    ):
+                        output_row["pickupCopies"] = copies
+                        output_row["pickupPoolIds"] = tuple(pools)
             if table_name == "userSvtLeader":
                 output_row["slot_key"] = f"{output_row['supportDeckId']}:{output_row['classId']}"
             primary = output_row[spec.key]
@@ -250,10 +261,7 @@ def parse_capture(
         warnings.append("MISSING_TABLES_PRESERVED")
     return Snapshot(
         (REPORT_SCHEMA_VERSION if report_fields else SCHEMA_VERSION)
-        if region == "CN"
-        else "jp_capture.v2"
-        if report_fields
-        else "jp_capture.v1",
+        if region == "CN" else f"{region.lower()}_capture.v{2 if report_fields else 1}",
         region,
         account,
         timestamp,

@@ -310,8 +310,8 @@
     const getImg = opts.getImage || (() => null);
     const supportState = opts.supportState || null; // { panels: [{title, canvas}], notes: [], loading: bool, progressText: string }
     const showSupport = Boolean(opts.showSupport && (report.supports !== null || report.grand_supports !== null));
-    const isJP = report?.metadata?.region === "JP";
-    const tz = report?.metadata?.timezone || (isJP ? "Asia/Tokyo" : "Asia/Shanghai");
+    const isJP = report?.metadata?.region === "JP", isTW = report?.metadata?.region === "TW";
+    const tz = report?.metadata?.timezone || (isTW ? "Asia/Taipei" : isJP ? "Asia/Tokyo" : "Asia/Shanghai");
     const year = report?.metadata?.selected_year || new Date().getFullYear();
 
     // Start Y inside sheet
@@ -395,7 +395,7 @@
       c.textAlign = "center";
       c.textBaseline = "middle";
       c.font = `700 10px ${FONT_NUM}`;
-      c.fillText("FGO CN STATS", 0, -27);
+      c.fillText(isTW ? "FGO TW STATS" : isJP ? "FGO JP STATS" : "FGO CN STATS", 0, -27);
       c.font = `800 38px ${FONT_NUM}`;
       c.fillText(String(year), 0, 2);
       c.font = `700 10px ${FONT_NUM}`;
@@ -416,7 +416,7 @@
       else y += 120;
     } else {
       const mName = acc.master_name || "昵称未提供";
-      const regName = isJP ? "日服" : "国服";
+      const regName = isTW ? "台服" : isJP ? "日服" : "国服";
       const friend = acc.friend_code || "";
       c.save();
       c.font = `800 25px ${FONT_SANS}`;
@@ -569,7 +569,7 @@
       c.font = `700 11px ${FONT_NUM}`;
       c.textAlign = "left";
       c.textBaseline = "middle";
-      c.fillText("FGO CN STATISTICS", CX + 136, hy + 21);
+      c.fillText(isTW ? "FGO TW STATISTICS" : isJP ? "FGO JP STATISTICS" : "FGO CN STATISTICS", CX + 136, hy + 21);
 
       // Headline
       c.fillStyle = INK;
@@ -1018,7 +1018,7 @@
       const maxRows = Math.max(1, ...panelsData.map(p => p.list.length));
       const panelH = 74 + Math.max(120, maxRows * 135) + 12;
       if (!measureOnly) {
-        const prefix = isJP ? "jp-" : "";
+        const prefix = isTW ? "tw-" : isJP ? "jp-" : "";
         panelsData.forEach((pd, pi) => {
           const px = CX + pi * (pW + pGap);
           c.save();
@@ -1084,7 +1084,7 @@
               let bImg = null;
               for (const fn of cands) { bImg = getImg(fn); if (bImg) break; }
               const coverKind = a.banner_kind || globalThis.FgoPublicImages?.banner?.(
-                isJP ? "JP" : "CN", a.gacha_id, a.banner_image_id)?.kind;
+                isTW ? "TW" : isJP ? "JP" : "CN", a.gacha_id, a.banner_image_id)?.kind;
               const label = coverKind === "event" ? "活动共用图" : coverKind === "story" ? "剧情示意图" : "";
               if (bImg) drawContain(c, bImg, ix0, iy0, iw0, ih0);
               else drawImageMissing(c, ix0, iy0, iw0, ih0);
@@ -1459,7 +1459,7 @@
         c.fillStyle = "#698498";
         c.font = `500 15px ${FONT_SANS}`;
         c.fillText(
-          `统计当前持有及仓库中的礼装；出售或缺失实例不会计入。年份按${isJP ? "日服" : "国服"}时区划分。`,
+          `统计当前持有及仓库中的礼装；出售或缺失实例不会计入。年份按${isTW ? "台服" : isJP ? "日服" : "国服"}时区划分。`,
           lx,
           y + 300
         );
@@ -1686,7 +1686,7 @@
       c.fillText("非官方个人统计工具", CX, y + 54);
 
       const snap = fmtTs(report?.metadata?.captured_at, tz, "ymdh");
-      const tzLabel = isJP ? "Asia/Tokyo" : "Asia/Shanghai";
+      const tzLabel = isTW ? "Asia/Taipei" : isJP ? "Asia/Tokyo" : "Asia/Shanghai";
       c.textAlign = "right";
       c.fillStyle = "#819bab";
       c.font = `500 12px ${FONT_SANS}`;
@@ -1729,8 +1729,8 @@
     }
     const gVal = metricVal(report, "gachas");
     if (gVal) {
-      const isJP = report?.metadata?.region === "JP";
-      const prefix = isJP ? "jp-" : "";
+      const isJP = report?.metadata?.region === "JP", isTW = report?.metadata?.region === "TW";
+      const prefix = isTW ? "tw-" : isJP ? "jp-" : "";
       for (const key of ["selected_pool_year", "all_time"]) {
         for (const a of (gVal[key] || []).slice(0, 3)) {
           if (a.banner_image_id) keys.add(`banner-${prefix}image-${a.banner_image_id}.png`);
@@ -1808,7 +1808,7 @@
     c.font = `700 13px ${FONT_NUM}`;
     c.textAlign = "center";
     c.textBaseline = "middle";
-    c.fillText("FGO / CN ACCOUNT STATS", 0, 1);
+    c.fillText("FGO / " + (report?.metadata?.region || "CN") + " ACCOUNT STATS", 0, 1);
     c.restore();
 
     // Floating stars matching .star & .decor

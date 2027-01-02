@@ -653,5 +653,74 @@ details.draws-rule-note input { border:1px solid #c5dfec; border-radius:6px; pad
 details.draws-rule-note .pool-row > summary { display:block; color:#13557a; padding:9px; cursor:pointer; }
 details.draws-rule-note .pool-list { max-height:420px; overflow:auto; margin-top:8px; }
 details.draws-rule-note .draws-sub-line span { white-space:normal; overflow-wrap:anywhere; }
-.draws-rule-note .draws-estimate { display:flex; gap:7px; align-items:center; margin:10px 0 4px; font-weight:600; color:#724c16; cursor:pointer; }
-.draws-rule-note .draws-estimate input { margin:0; width:16px; height:16px; accent-color:#6653a0; flex-shrink:0; }
+.a-ranking-note {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px 12px; min-width:0;
+  padding:14px 18px; border-left:4px solid #277bb9; border-radius:5px 10px 10px 5px;
+  color:#103561; background:#f0f7fd; font-size:16px; line-height:1.55;
+}
+.a-ranking-note .ico {flex:none; align-self:flex-start; width:21px; height:21px; margin-top:3px; color:#0067c9}
+.a-ranking-note .ranking-copy {flex:1 1 420px; min-width:0; text-wrap:pretty}
+.a-ranking-note .ranking-copy :is(strong,.ranking-rule) > span {display:inline-block; max-width:100%; text-wrap:balance}
+.a-ranking-note strong {display:block; margin-bottom:3px; color:#a52824; font-size:17px; font-weight:800; text-wrap:balance}
+.a-ranking-note .ranking-actions {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto}
+.a-ranking-note [data-rank-jump] {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px;
+  margin:0; padding:7px 13px; border:1px solid #79b2df; border-radius:8px;
+  font:inherit; font-size:15px; font-weight:700; color:#075596; background:#fff;
+  cursor:pointer; white-space:nowrap;
+}
+.a-ranking-note [data-rank-jump]::after {content:""; width:6px; height:6px; transform:translateY(-2px) rotate(45deg); border:solid currentColor; border-width:0 2px 2px 0}
+.a-ranking-note [data-rank-jump="review"] {background:#0964ad; border-color:#0964ad; color:#fff}
+.a-ranking-note [data-rank-jump][hidden] {display:none}
+.a-ranking-note [data-rank-jump]:is(:hover,:focus-visible) {outline:2px solid #438eca; outline-offset:2px}
+.a-ranking-note ~ .bag-review,.a-ranking-note ~ .draws-workbench .theme-tool {scroll-margin-top:78px}
+@media (max-width:600px) {
+  .a-ranking-note {padding:11px 12px; gap:10px; font-size:15px}
+  .a-ranking-note .ico {display:none}
+  .a-ranking-note strong {font-size:16px}
+  .a-ranking-note .ranking-actions {width:100%; gap:6px}
+  .a-ranking-note [data-rank-jump] {flex:1 1 auto; min-height:42px; padding:7px 6px; gap:5px}
+}
+
+/* 福袋匹配结果与欧非榜共用一次校准，不影响原始抽数。 */
+.bag-review { min-width:0; border:1px solid #b8d9eb; border-radius:10px; background:#f5fbff; color:#234965; padding:13px 16px; font-size:14px; line-height:1.55; }
+.bag-review-head,.bag-review-info,.bag-actions,.bag-who { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-width:0; }
+.bag-review-head { justify-content:space-between; }
+.bag-review-info h4 { margin:0; font-size:16px; font-weight:750; color:#153f66; }
+.bag-review-info > span { font-weight:650; font-variant-numeric:tabular-nums; }
+.bag-review .bag-auto { color:#007565; }
+.bag-review .bag-pending { color:#955100; }
+.bag-review-note,.bag-help { margin:6px 0 0; font-size:13px; color:#46667e; }
+.bag-actions { gap:8px; }
+.bag-review button { display:inline-flex; justify-content:center; align-items:center; min-height:34px; font:inherit; font-size:13px; font-weight:650; margin:0; padding:5px 13px; border-radius:7px; border:1px solid #99c8e4; background:white; color:#146190; cursor:pointer; white-space:nowrap; }
+.bag-review button:is(:hover,:focus-visible) { border-color:#1275b1; box-shadow:0 0 0 2px #1d95d41a; }
+.bag-review button.bag-expand,.bag-review button.bag-confirm { color:white; background:#126fa6; border-color:#126fa6; }
+.bag-review button.bag-compare[aria-pressed="true"] { color:#844800; background:#fff3da; border-color:#dbac56; }
+.bag-review-panel[hidden] { display:none; }
+.bag-help { margin:9px 0; padding:10px 12px; background:white; border-radius:7px; }
+.bag-hit { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,2.35fr) minmax(125px,.8fr) 106px; gap:10px; align-items:center; padding:11px 0; border-top:1px solid #d7e9f3; }
+.bag-who { gap:8px; flex-wrap:nowrap; overflow-wrap:anywhere; }
+.bag-who .ava-sm { width:40px; height:40px; min-width:40px; border-radius:6px; object-fit:cover; }
+.bag-evidence,.bag-unresolved { color:#476783; font-size:13px; overflow-wrap:anywhere; }
+.bag-evidence span { display:inline-block; margin-right:3px; font-weight:650; }
+.bag-source + .bag-source { margin-top:8px; }
+.bag-source button { margin:3px 0 3px 8px; vertical-align:middle; }
+.bag-impact small,.bag-impact b { display:block; font-variant-numeric:tabular-nums; }
+.bag-impact small { font-size:12px; color:#4d6d85; }
+.bag-hit-control { text-align:right; }
+.bag-unresolved summary { color:#19587e; font-weight:650; cursor:pointer; padding:10px 0 5px; }
+.bag-unresolved div { padding:3px 0; }
+.bag-unresolved { margin-top:10px; padding-top:9px; border-top:1px solid #d7e9f3; }
+.bag-unresolved .bag-options { padding-left:14px; }
+.bag-unresolved .bag-options summary { padding:6px 0; font-weight:550; }
+.bag-options[open] > div { padding:6px 10px; border-left:3px solid #9dc9e6; background:white; }
+@media(max-width:850px){
+  .bag-review { padding:11px; }
+  .bag-hit { grid-template-columns:minmax(0,1fr) auto; gap:7px; }
+  .bag-who,.bag-evidence { grid-column:1 / -1; }
+  .bag-review button { min-height:39px; }
+  .bag-actions { width:100%; }
+  .bag-actions button { flex:1; }
+  .bag-review-info { font-size:13px; gap:5px 12px; }
+  .bag-review-info h4 { width:100%; }
+}

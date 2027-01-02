@@ -395,7 +395,7 @@ body.mobile-app .server-choice {
   margin-bottom: 10px !important;
 }
 body.mobile-app .qr-shell {
-  max-width: 192px !important;
+  max-width: 100% !important;
   min-height: 176px !important;
   margin: 0 auto 8px !important;
   border-radius: 12px !important;

@@ -42,7 +42,12 @@ from fgo_stat_core.features.report.skills import (
 )
 
 __all__ = ["build_report"]
-_TIMEZONES = {"CN": "Asia/Shanghai", "JP": "Asia/Tokyo"}
+_TIMEZONES: dict[str, Literal["Asia/Shanghai", "Asia/Tokyo", "Asia/Taipei"]] = {
+    "CN": "Asia/Shanghai", "JP": "Asia/Tokyo", "TW": "Asia/Taipei",
+}
+_REPORT_SCHEMAS: dict[str, Literal["cn_report.v1", "jp_report.v1", "tw_report.v1"]] = {
+    "CN": "cn_report.v1", "JP": "jp_report.v1", "TW": "tw_report.v1",
+}
 _CARD_TABLES: tuple[TableName, ...] = ("userSvt", "userSvtStorage")
 
 
@@ -1060,7 +1065,7 @@ def build_report(
     show_support: bool = False,
 ) -> AnnualReport:
     """不保存/发送结果；调用者只能在确认过的白名单快照上显式导出。"""
-    if snapshot.region not in {"CN", "JP"}:
+    if snapshot.region not in _TIMEZONES:
         raise CaptureError("REGION_UNSUPPORTED")
     if master is not None and master.region != snapshot.region:
         raise CaptureError("MASTER_REGION_MISMATCH")
@@ -1077,9 +1082,9 @@ def build_report(
         context = _Report(snapshot, master, year, day, show_friend_code)
         return AnnualReport(
             metadata=ReportMetadata(
-                schema_version="jp_report.v1" if snapshot.region == "JP" else "cn_report.v1",
+                schema_version=_REPORT_SCHEMAS[snapshot.region],
                 region=snapshot.region,
-                timezone="Asia/Tokyo" if snapshot.region == "JP" else "Asia/Shanghai",
+                timezone=_TIMEZONES[snapshot.region],
                 captured_at=snapshot.captured_at,
                 generated_at=generated_at,
                 as_of_day=day,

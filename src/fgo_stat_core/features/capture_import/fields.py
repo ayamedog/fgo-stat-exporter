@@ -2,13 +2,14 @@
 
 import re
 from types import MappingProxyType
+from typing import Any, Literal
 
 from fgo_stat_core.contracts.formation_name import validate_formation_name
 from fgo_stat_core.contracts.master_name import validate_master_name
 from fgo_stat_core.contracts.models import CaptureError, Value
 from fgo_stat_core.features.capture_import.schema import REPORT_TABLES, FieldSpec
 
-__all__ = ["FIELD_ERROR_PATHS", "field_error", "validate_capture_field"]
+__all__ = ["FIELD_ERROR_PATHS", "capture_region", "field_error", "validate_capture_field"]
 
 _FIELDS = {
     (table, field.name): field for table, spec in REPORT_TABLES.items() for field in spec.fields
@@ -85,3 +86,83 @@ def validate_capture_field(table: str, field: str, value: object) -> Value:
         return number
     except (ValueError, UnicodeError):
         raise field_error(table, field) from None
+
+
+# 只读取登录横幅中的域名。既不留存 appuid、脚本、URL，也不访问其中的地址。
+_LOGIN_HOST = re.compile(
+    r"(?<![a-z0-9_.@-])(?:[a-z0-9-]+\.)*"
+    r"(fate-go\.com\.tw|fate-go\.jp|biligame\.net|bilibiligame\.net|netmarble\.com)"
+    r"(?=$|[/:\s?#\"'\\])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _login_hosts(cache: dict[str, Any]) -> set[str]:
+    hosts: set[str] = set()
+    for part in ("replaced", "updated"):
+        section = cache.get(part)
+        if not isinstance(section, dict):
+            continue
+        rows = section.get("mstTotalLogin")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            stack = [row.get("script")] if isinstance(row, dict) else []
+            while stack:
+                value = stack.pop()
+                if isinstance(value, dict):
+                    stack.extend(value.values())
+                elif isinstance(value, list):
+                    stack.extend(value)
+                elif isinstance(value, str):
+                    hosts.update(m[1].lower() for m in _LOGIN_HOST.finditer(value))
+    return hosts
+
+
+def capture_region(
+    cache: dict[str, Any], game: dict[str, Any], *, allow_jp: bool, allow_tw: bool,
+    import_region: str | None = None,
+) -> Literal["CN", "JP", "TW"]:
+    """判区只对文件入口开放。旧响应使用渠道，新响应使用登录表，投影只携带区服。"""
+    if import_region not in (None, "", "CN", "JP", "TW"):
+        raise CaptureError("REGION_UNSUPPORTED")
+    for key in ("replaced", "updated"):
+        section = cache.get(key)
+        if isinstance(section, dict) and "globalUser" in section:
+            raise CaptureError("REGION_UNSUPPORTED")
+    code = validate_capture_field("userGame", "friendCode", game.get("friendCode"))
+    assert isinstance(code, str)
+    channel = game.get("rkchannel")
+    if channel is not None:
+        channel = validate_capture_field("userGame", "rkchannel", channel)
+
+    # 先核对原文件的明确标记。手选不能覆盖其他区服的登录表或渠道。
+    hosts = _login_hosts(cache)
+    tw = channel == 1000 or "fate-go.com.tw" in hosts or cache.get("statsRegion") == "TW"
+    cn = bool(hosts & {"biligame.net", "bilibiligame.net"})
+    # 仅三服文件入口读取统计投影的国服标记，不扩展机器人或登录入口。
+    if allow_jp and allow_tw and cache.get("statsRegion") == "CN":
+        cn = True
+    jp = "fate-go.jp" in hosts
+    if "netmarble.com" in hosts or sum((tw, cn, jp)) > 1:
+        raise CaptureError("REGION_UNSUPPORTED")
+
+    region: Literal["CN", "JP", "TW"]
+    if tw:
+        region = "TW"
+    elif cn or len(code) >= 12:
+        if jp:
+            raise CaptureError("REGION_UNSUPPORTED")
+        region = "CN"
+    elif import_region == "TW" and not jp:
+        # 没有台服标记的旧文件与日服同为九位好友码。
+        region = "TW"
+    elif "appuid" in game:
+        raise CaptureError("REGION_UNSUPPORTED")
+    else:
+        region = "JP"
+    if import_region and import_region != region:
+        raise CaptureError("REGION_UNSUPPORTED")
+    if (region == "TW" and not allow_tw) or (region == "JP" and not allow_jp):
+        raise CaptureError("REGION_UNSUPPORTED")
+    return region

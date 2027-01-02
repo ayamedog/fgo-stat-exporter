@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fgo_stat_core.contracts.models import CaptureError
+from fgo_stat_core.contracts.report_master import GachaMaster
 from fgo_stat_core.infrastructure.report_assets import _BASE, AssetSpec, _first_asset
 from fgo_stat_core.infrastructure.report_master import _live_extra, _read
 from fgo_stat_core.infrastructure.report_master_source import (
@@ -77,7 +78,9 @@ def _public_rows(root: Path, manifest: _Row, source: str) -> Iterator[_Row]:
             continue
 
 
-def _banner_ids(root: Path, region: str, summon: _Row) -> set[int]:
+def _banner_ids(
+    root: Path, region: str, summon: _Row, tw_gachas: dict[int, GachaMaster] | None = None,
+) -> set[int]:
     # 仅允许同区公开卡池表确认过的图片编号。不能把卡池号、账号值或任意 URL 拼进路径。
     requests = {
         (gid, image, key == "recent_bags")
@@ -88,6 +91,15 @@ def _banner_ids(root: Path, region: str, summon: _Row) -> set[int]:
     }
     if not requests:
         return set()
+    if region == "TW":
+        if not tw_gachas:
+            return set()
+        return {
+            image for gid, image, bag in requests
+            if (pool := tw_gachas.get(gid))
+            and image == pool.image_id
+            and (not bag or pool.type == 7)
+        }
     atlas = root.parent / ("atlas-jp" if region == "JP" else "atlas-cn")
     manifest = _manifest(atlas)
     if manifest.get("region") != region:
@@ -225,11 +237,12 @@ def _portrait(
 
 
 def career_asset_specs(
-    data_dir: Path, career: _Row, *, preview_album: bool = False
+    data_dir: Path, career: _Row, *, preview_album: bool = False,
+    tw_gachas: dict[int, GachaMaster] | None = None,
 ) -> list[AssetSpec]:
     """只接收服务端生涯模型，按文件名去重。缺当前卡面时只查本人第一阶段。"""
     region = career.get("region")
-    if region not in ("CN", "JP"):
+    if region not in ("CN", "JP", "TW"):
         raise CaptureError("REGION_UNSUPPORTED")
     specs: dict[str, AssetSpec] = {}
 
@@ -360,8 +373,8 @@ def career_asset_specs(
         ):
             add(f"war-{wid}.png", chapter_url)
 
-    prefix = "jp-" if region == "JP" else ""
-    for banner in sorted(_banner_ids(root, region, career.get("summon") or {})):
+    prefix = {"JP": "jp-", "TW": "tw-"}.get(region, "")
+    for banner in sorted(_banner_ids(root, region, career.get("summon") or {}, tw_gachas)):
         add(
             f"banner-{prefix}image-{banner}.png",
             f"{_BASE}/{region}/SummonBanners/img_summon_{banner}.png",

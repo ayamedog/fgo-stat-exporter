@@ -234,10 +234,14 @@ def _safe_field(name, value):
 
 
 def prepare_capture(
-    root: dict, document: bytes, *, allow_jp: bool = False
+    root: dict, document: bytes, *, allow_jp: bool = False,
+    allow_tw: bool = False, import_region: str = "", pickup_groups=None,
 ) -> tuple[bytes, dict, bytes]:
     """先校验成功登录。原文仅供本人保存，报告只接收第一个返回值。"""
-    body, preview = export_statistics(root, allow_jp=allow_jp)
+    body, preview = export_statistics(
+        root, allow_jp=allow_jp, allow_tw=allow_tw, import_region=import_region,
+        pickup_groups=pickup_groups,
+    )
     preview["bytes"] = len(document)
     cache = root["cache"]
     preview["original_tables"] = len(
@@ -251,7 +255,10 @@ def prepare_capture(
     return body, preview, document
 
 
-def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dict]:
+def export_statistics(
+    root: dict, *, allow_jp: bool = False, allow_tw: bool = False, import_region: str = "",
+    pickup_groups=None,
+) -> tuple[bytes, dict]:
     """导出成功登录的真实表。缺表保留缺失，未知字段永不通过。"""
     try:
         _limits(root)
@@ -268,12 +275,17 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
         if not isinstance(games, list) or len(games) != 1:
             raise ExportError("STATISTICS_ACCOUNT_INVALID")
         account = str(_checked_field("userGame", "userId", games[0]["userId"]))
-        if str(games[0].get("rkchannel")) == "1000" or "globalUser" in replaced:
-            raise ExportError("STATISTICS_REGION_UNSUPPORTED")
-        _safe_field("friendCode", games[0]["friendCode"])
-        region = "JP" if len(games[0]["friendCode"]) == 9 else "CN"
-        if region == "JP" and not allow_jp:
-            raise ExportError("STATISTICS_REGION_UNSUPPORTED")
+        from fgo_stat_core.contracts.models import CaptureError
+        from fgo_stat_core.features.capture_import.fields import capture_region
+
+        try:
+            region = capture_region(
+                cache, games[0], allow_jp=allow_jp, allow_tw=allow_tw, import_region=import_region
+            )
+        except CaptureError as error:
+            if error.code.startswith("STAT_FIELD_"):
+                raise ExportError(error.code) from None
+            raise ExportError("STATISTICS_REGION_UNSUPPORTED") from None
         server_time = _checked_field("meta", "serverTime", cache["serverTime"], number=True)
         if not 0 < int(server_time) <= 253402300799:
             raise _field_failure("meta", "serverTime")
@@ -317,11 +329,12 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
                     for name, value in row.items()
                     if name in names and (value is not None or name in required)
                 }
-                if table == "userGacha" and "createdAt" in clean:
-                    # 仅早期公告核对使用分钟。保留原始 JSON 下载链路，不保存逐抽时刻。
-                    first = int(clean.pop("createdAt"))
-                    if 1438100000 <= first < 1546300800:
-                        clean["createdAt"] = first - first % 60
+                # 下列辅助时间只交给 mark_lucky_cards 校验并立即移除，绝不接受外部匹配标记。
+                if table == "userGacha" and region == "JP" and "createdAt" not in clean:
+                    clean["freeDrawAt"] = row.get("freeDrawAt")
+                elif table == "userSvtCoin":
+                    clean["createdAt"] = row.get("createdAt")
+                    clean["updatedAt"] = row.get("updatedAt")
                 if table in {"userSvtLeader", "userSvtGrand"}:
                     # 嵌套字段只保留统计模型所支持的层级。
                     for slot in (1, 2, 3):
@@ -369,6 +382,22 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
             safe["cache"][section][table] = clean_rows
         if not {"userGame", "userSvt", "userSvtCollection"}.issubset(counts):
             raise ExportError("STATISTICS_CORE_TABLES_MISSING")
+        from fgo_stat_core.features.report.gacha_pickups import mark_lucky_cards, mark_pickup_counts
+
+        # 只把判定结果交给报告进程。原始下载保持逐字节不变。
+        # 九位好友码可能靠登录横幅才判定为国服，过滤横幅后仍须保留区服。
+        if region == "TW" or (region == "CN" and len(games[0]["friendCode"]) == 9):
+            safe["cache"]["statsRegion"] = region
+        # 重新导入脱敏副本时只剩分钟。不得将整分当成原始抽卡秒数。
+        mark_lucky_cards(
+            safe["cache"]["replaced"], region, int(server_time),
+            exact_time=cache.get("statsRegion") not in ("TW", "CN"),
+        )
+        # 只采用完整表。只传同账号已核对的汇总，忽略上传文件自带的内部标记。
+        mark_pickup_counts(
+            safe["cache"]["replaced"], region, int(account),
+            replaced.get("userGachaPickupCollateral"), pickup_groups=pickup_groups,
+        )
         pending: list[Any] = [safe]
         while pending:
             value = pending.pop()
@@ -386,7 +415,8 @@ def export_statistics(root: dict, *, allow_jp: bool = False) -> tuple[bytes, dic
         body = json.dumps(safe, ensure_ascii=False, separators=(",", ":")).encode()
         return body, {
             "region": region,
-            "timezone": "Asia/Tokyo" if region == "JP" else "Asia/Shanghai",
+            "timezone": {"CN": "Asia/Shanghai", "JP": "Asia/Tokyo", "TW": "Asia/Taipei"}[region],
+            **({"manual_region": True} if import_region else {}),
             "name": games[0].get("name") or "未提供名称",
             "level": games[0].get("lv"),
             "captured_at": int(server_time),

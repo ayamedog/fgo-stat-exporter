@@ -281,6 +281,7 @@ class DesktopBridge:
         )
         # 已有图片缓存也逐项经过现有读取器的哈希与 PNG 校验，不复制整个运行目录。
         builder = DesktopReportBuilder(self._config)
+        builder.pickup_store = getattr(self._resources, "pickups", None)
         with self._store.lock:
             self._store.builder = builder
         self._resources.describe_images(cache, native)
@@ -321,7 +322,8 @@ class DesktopBridge:
             if not session.original:
                 raise ExportError("STATISTICS_NOT_READY")
             raw, server = session.original, session.server
-            prefix = "fgo-jp" if session.preview.get("region") == "JP" else f"fgo-cn-{server}"
+            region = session.preview.get("region")
+            prefix = f"fgo-{region.lower()}" if region in ("TW", "JP") else f"fgo-cn-{server}"
         return self._save(
             raw, f"{prefix}-original-{secrets.token_hex(3)}.json", "原始 JSON (*.json)"
         )
@@ -338,7 +340,7 @@ class DesktopBridge:
             or not value.startswith("data:image/jpeg;base64,")
             or not isinstance(filename, str)
             or not re.fullmatch(
-                r"fgo-(?:cn-(?:ios|android)|jp)-report(?:-[0-9]{2})?\.jpg", filename
+                r"fgo-(?:cn-(?:ios|android)|jp|tw)-report(?:-[0-9]{2})?\.jpg", filename
             )
         ):
             raise ExportError("IMAGE_DATA_INVALID")
@@ -365,7 +367,7 @@ class DesktopBridge:
             or not value.startswith(("data:image/png;base64,", "data:image/jpeg;base64,"))
             or not isinstance(filename, str)
             or not re.fullmatch(
-                r"fgo-(?:cn|jp)-(?:poster|draws)-[a-z0-9-]{1,24}\.(?:png|jpg)", filename
+                r"fgo-(?:cn|jp|tw)-(?:poster|draws)-[a-z0-9-]{1,24}\.(?:png|jpg)", filename
             )
         ):
             raise ExportError("IMAGE_DATA_INVALID")

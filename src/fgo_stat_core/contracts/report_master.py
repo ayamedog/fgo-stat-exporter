@@ -82,6 +82,14 @@ class ClassBoardMaster:
     grand: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ServantExchange:
+    svt_id: int
+    kind: str
+    limit: int
+    selection_group: int
+
+
 @dataclass(frozen=True)
 class ReportMasterData:
     revision: str
@@ -98,4 +106,6 @@ class ReportMasterData:
     skills: dict[int, SkillMaster] = field(default_factory=dict)
     class_icon_ids: dict[int, int] = field(default_factory=dict)
     grail_frame_types: dict[tuple[int, int], int] = field(default_factory=dict)
-    region: Literal["CN", "JP"] = "CN"
+    region: Literal["CN", "JP", "TW"] = "CN"
+    solo_pickups: dict[int, int] = field(default_factory=dict)
+    servant_exchanges: dict[int, ServantExchange] = field(default_factory=dict)

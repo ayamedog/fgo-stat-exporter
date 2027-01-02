@@ -97,13 +97,13 @@ class Metric[T](_SafeModel):
 
 
 class ReportMetadata(_SafeModel):
-    schema_version: Literal["cn_report.v1", "jp_report.v1"] = REPORT_VERSION
-    region: Literal["CN", "JP"] = "CN"
+    schema_version: Literal["cn_report.v1", "jp_report.v1", "tw_report.v1"] = REPORT_VERSION
+    region: Literal["CN", "JP", "TW"] = "CN"
     captured_at: Timestamp
     generated_at: Timestamp
     as_of_day: date
     selected_year: Year
-    timezone: Literal["Asia/Shanghai", "Asia/Tokyo"] = "Asia/Shanghai"
+    timezone: Literal["Asia/Shanghai", "Asia/Tokyo", "Asia/Taipei"] = "Asia/Shanghai"
     formula_reference: Literal["chaldea:24ac568a64f3741e4ddd0c17810e0ac338d772ad"] = (
         "chaldea:24ac568a64f3741e4ddd0c17810e0ac338d772ad"
     )

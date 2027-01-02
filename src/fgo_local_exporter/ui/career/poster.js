@@ -1076,11 +1076,11 @@ window.CareerPoster=(()=>{
     }
 
     // 预提炼共享业务数据切片（5 套独立排版消费完全一致的真实统计，不丢不造任何一项！）
-    const serverLabel=jp?"日服":"国服";
-    const annivLabel=(jp?"日服十一周年":"国服十周年")+"  ·  御主生涯纪念";
+    const tw=data.region==="TW", serverLabel=tw?"台服":jp?"日服":"国服";
+    const annivLabel=(tw?"台服":jp?"日服十一周年":"国服十周年")+"  ·  御主生涯纪念";
     const heroTitle=badge||secBadges.tenure;
     const subHonor=secBadges.tenure!==heroTitle?secBadges.tenure:secBadges.archive;
-    const stampPrefix=jp?"banner-jp-image-":"banner-image-";
+    const stampPrefix=tw?"banner-tw-image-":jp?"banner-jp-image-":"banner-image-";
     function poolArt(pool,x,y,w,h){
       const key=id(pool.image_id)?stampPrefix+pool.image_id:id(pool.id)?"banner-"+pool.id:"";
       if(!key||!art(key,x,y,w,h))return false;
@@ -1530,7 +1530,7 @@ window.CareerPoster=(()=>{
             const rDiv=L+672,rBoxX=rDiv+14,rBoxW=R-rBoxX-14;
             line(rDiv,y+24,rDiv,y+boxH-24,"rgba(246,210,126,0.34)",1.4);
             text(fmt(ssrTotal)+" 五星",rBoxX,y+74,rBoxW,40,"#ffffff",850,"center",displayNum,{color:"rgba(134,212,255,0.35)",blur:10,oy:2});
-            text("累计抽到五星",rBoxX,y+114,rBoxW,18,sub,500,"center",serif);
+            text("累计获得五星",rBoxX,y+114,rBoxW,18,sub,500,"center",serif);
             if(ssrAfter!=null&&ssrAfter!==ssrTotal){
               line(rBoxX+24,y+136,R-38,y+136,"rgba(134,212,255,0.22)",1);
               text(fmt(ssrAfter)+" 五星",rBoxX,y+168,rBoxW,30,"#ffefc2",750,"center",displayNum);
@@ -2208,7 +2208,7 @@ window.CareerPoster=(()=>{
             rateY=bY+bH+12;
 
             text(fmt(ssrTotal)+" 五星",L+20,rateY+28,196,34,ink,900,"left",displayNum);
-            text("累计抽到五星",L+20,rateY+64,196,17,muted,600);
+            text("累计获得五星",L+20,rateY+64,196,17,muted,600);
             line(L+224,rateY+8,L+224,rateY+76,thin,1.4);
             text(fmt(ssrAfter!=null?ssrAfter:ssrTotal)+" 五星",L+238,rateY+28,162,28,red,800,"center",displayNum);
             text("扣福袋保底",L+238,rateY+64,162,17,muted,600,"center");
@@ -2236,12 +2236,12 @@ window.CareerPoster=(()=>{
           const pRows=[
             ...(pullsAllowed&&num(s.pulls)?[["累计圣晶石召唤",fmt(s.pulls)+" 抽"]]:[]),
             ...(pullsAllowed&&num(s.year_pulls)?[[yearStr+"至少",fmt(s.year_pulls)+" 抽"]]:[]),
-            ...(ssrTotal!=null?[["累计抽到五星",fmt(ssrTotal)+" 五星"]]:[]),
+            ...(ssrTotal!=null?[["累计获得五星",fmt(ssrTotal)+" 五星"]]:[]),
             ...(pullsAllowed&&num(s.friend_pulls)?[["友情召唤",fmt(s.friend_pulls)+" 抽"]]:[]),
           ];
           for(const [k,v] of pRows){
             text(k,L+8,ly+22,200,19,muted,650);
-            text(v,L+200,ly+22,lw-208,26,k==="累计抽到五星"?red:ink,850,"right",displayNum);
+            text(v,L+200,ly+22,lw-208,26,k==="累计获得五星"?red:ink,850,"right",displayNum);
             line(L,ly+44,L+lw,ly+44,thin,1);
             ly+=44;
           }
@@ -2663,7 +2663,7 @@ window.CareerPoster=(()=>{
       // 涂黑保密条编号行
       text("CASE NO.",rx0,bagTop+156,104,16,"#4d3a22",800);
       redactedBar(rx0+104,bagTop+145,112,22);
-      text((jp?"JP-":"CN-")+(a.created_day?str(a.created_day).slice(0,4):"ARCH"),rx0+226,bagTop+156,130,17,"#3d2e1a",800);
+      text((tw?"TW-":jp?"JP-":"CN-")+(a.created_day?str(a.created_day).slice(0,4):"ARCH"),rx0+226,bagTop+156,130,17,"#3d2e1a",800);
       rubberStamp("TOP SECRET · 绝密",rx0+rw0-232,bagTop+138,232,{color:red,bg:"rgba(168,35,30,0.10)",align:"right",size:18,angle:0.055,prefix:""});
 
       pressArt(heroTitle,rx0,bagTop+216,rw0,60,{align:"left",color:"#1b1510",emboss:"#e5d3b0"});
@@ -2835,7 +2835,7 @@ window.CareerPoster=(()=>{
 
             // 下方五星数量对照
             const rY=bly+176;
-            text("累计抽到五星",IL+148,rY+12,162,15,"#a8c4e4",600);
+            text("累计获得五星",IL+148,rY+12,162,15,"#a8c4e4",600);
             text(fmt(ssrTotal)+" 五星",IL+148,rY+42,162,28,"#ffffff",900,"left",displayNum);
             line(IL+322,rY+4,IL+322,rY+56,"rgba(134,212,255,0.25)",1);
             text("扣福袋保底",IL+338,rY+12,150,15,"#a8c4e4",600);
@@ -2863,12 +2863,12 @@ window.CareerPoster=(()=>{
           const logRows=[
             ...(pullsAllowed&&num(s.pulls)?[["累计圣晶石召唤",fmt(s.pulls)+" 抽"]]:[]),
             ...(pullsAllowed&&num(s.year_pulls)?[[yearStr+"至少",fmt(s.year_pulls)+" 抽"]]:[]),
-            ...(ssrTotal!=null?[["累计抽到五星",fmt(ssrTotal)+" 五星"]]:[]),
+            ...(ssrTotal!=null?[["累计获得五星",fmt(ssrTotal)+" 五星"]]:[]),
             ...(pullsAllowed&&num(s.friend_pulls)?[["友情召唤",fmt(s.friend_pulls)+" 抽"]]:[]),
           ];
           for(const [k,v] of logRows){
             text(k,bpRX,bry+20,174,18,"#b3cde8",600);
-            text(v,bpRX+170,bry+20,bpRW-170,25,k==="累计抽到五星"?"#ffe69c":gold,850,"right",displayNum);
+            text(v,bpRX+170,bry+20,bpRW-170,25,k==="累计获得五星"?"#ffe69c":gold,850,"right",displayNum);
             dashedLine(bpRX,bry+42,bpRX+bpRW,bry+42,"rgba(134,212,255,0.24)",1,[4,4]);
             bry+=44;
           }
@@ -3465,7 +3465,7 @@ window.CareerPoster=(()=>{
             // 右占星栏：累计五星数量与扣保底数
             line(L+690,y+26,L+690,y+stageH-26,rule,1.2);
             text(fmt(ssrTotal)+" 五星",L+706,y+64,W-714,38,ink,900,"center",displayNum);
-            text("累计抽到五星",L+706,y+100,W-714,16,muted,650,"center");
+            text("累计获得五星",L+706,y+100,W-714,16,muted,650,"center");
             if(ssrAfter!=null&&ssrAfter!==ssrTotal){
               dashedLine(L+736,y+122,R-24,y+122,rule,1,[4,4]);
               text(fmt(ssrAfter)+" 五星",L+706,y+158,W-714,30,crimson,850,"center",displayNum);
@@ -4033,7 +4033,7 @@ window.CareerPoster=(()=>{
 
             line(L+686,y+20,L+686,y+hH-20,lineCol,1.2);
             text(fmt(ssrTotal)+" 五星",L+702,y+52,W-702,38,"#ffffff",900,"center",displayNum);
-            text("累计抽到五星",L+702,y+90,W-702,16,muted,600,"center");
+            text("累计获得五星",L+702,y+90,W-702,16,muted,600,"center");
             if(ssrAfter!=null&&ssrAfter!==ssrTotal){
               dashedLine(L+734,y+112,R-20,y+112,lineCol,1,[4,4]);
               text(fmt(ssrAfter)+" 五星",L+702,y+148,W-702,30,"#ffefc2",850,"center",displayNum);
@@ -4445,9 +4445,9 @@ window.CareerPoster=(()=>{
       rect(0,0,width,hdrH,gradient(0,0,width,hdrH,"#123c62","#1d5e8e","#2a7fb3"));
       sceneOverlay("gate",width-130,hdrH/2,240,240,0.18,"screen");
       rect(0,hdrH-5,width,5,"#f0c46c");
-      text((jp?"FGO JP":"FGO CN")+"  ·  CHALDEA ACCOUNT STATISTICS",L,36,W-260,17,"#bce4ff",700,"left",displayNum);
+      text((tw?"FGO TW":jp?"FGO JP":"FGO CN")+"  ·  CHALDEA ACCOUNT STATISTICS",L,36,W-260,17,"#bce4ff",700,"left",displayNum);
       text(asOfText?"统计截止 "+asOfText:"个人抓包统计",R-250,36,250,17,"#d4eefc",600,"right",displayNum);
-      const titleLine=nameAllowed&&nickname?nickname:(jp?"迦勒底御主（日服）":"迦勒底御主（国服）");
+      const titleLine=nameAllowed&&nickname?nickname:("迦勒底御主（"+serverLabel+"）");
       text(titleLine,L,88,W-268,42,"#ffffff",800,"left",face);
       const honorTag=badge||secBadges.tenure||"迦勒底御主";
       rect(R-248,66,248,40,"rgba(255,255,255,0.16)");
@@ -4455,7 +4455,7 @@ window.CareerPoster=(()=>{
       text("✦ "+honorTag,R-240,86,232,19,"#ffe7a8",750,"center",serif);
 
       const metaParts=[
-        jp?"日服 JP":"国服 CN",
+        tw?"台服 TW":jp?"日服 JP":"国服 CN",
         day(a.created_day)?"建号 "+day(a.created_day):"",
         num(a.tenure_days)?"同行 "+fmt(a.tenure_days)+" 天":"",
         num(a.total_login_days)?"累计登录 "+fmt(a.total_login_days)+" 天":"",
@@ -4502,7 +4502,7 @@ window.CareerPoster=(()=>{
           strokeRect(rightX,y,rightW,boxH,border,1.2);
           const padX=rightX+20;
           if(ssrTotal!=null){
-            text("五星累计获得",padX,y+32,220,17,mid,700);
+            text("累计获得五星",padX,y+32,220,17,mid,700);
             text(fmt(ssrTotal)+" 五星",padX,y+74,300,42,gold,850,"left",displayNum);
           }
           if(luckGrade){

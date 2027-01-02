@@ -117,6 +117,7 @@ class LocalSession(LoginSession):
         self.details = None
         self.details_bytes = 0
         self.details_revision = ""
+        self.details_pickup_revision = 0
         self.career_payload = None
         self.career_specs = {}
         self.career_grand_png = b""
@@ -144,6 +145,7 @@ class LocalSession(LoginSession):
             self.details = None
             self.details_bytes = 0
             self.details_revision = ""
+            self.details_pickup_revision = 0
             self.career_payload = None
             self.career_specs = {}
             self.career_grand_png = b""
@@ -170,7 +172,7 @@ class LocalSession(LoginSession):
             + (self.document.byte_size if self.document else 0)
         )
 
-    def gacha_history(self):
+    def gacha_history(self, pickup_revision=0, additions=None):
         builder = self.store.builder
         if builder is None:
             raise ExportError("REPORT_NOT_CONFIGURED")
@@ -179,13 +181,19 @@ class LocalSession(LoginSession):
             self.state()
             if not self.export or self.phase != "complete":
                 raise ExportError("STATISTICS_NOT_READY")
-            if self.details is not None and self.details_revision == revision:
+            if (
+                self.details is not None and self.details_revision == revision
+                and self.details_pickup_revision == pickup_revision
+            ):
                 return self.details, self.generation
             raw, generation = self.export, self.generation
         if not self.store.details_slots.acquire(timeout=10):
             raise ExportError("LOCAL_BUSY")
         try:
-            details = builder.gacha_history(raw)
+            details = (
+                builder.gacha_history(raw, additions=additions) if additions
+                else builder.gacha_history(raw)
+            )
             with self.lock:
                 self.state()
                 if generation != self.generation or not self.export:
@@ -198,12 +206,13 @@ class LocalSession(LoginSession):
                 )
                 self.details, self.details_bytes = details, count
                 self.details_revision = revision
+                self.details_pickup_revision = pickup_revision
                 return details, generation
         finally:
             self.store.details_slots.release()
 
-    def detail_image(self, generation, gacha_id):
-        details, current = self.gacha_history()
+    def detail_image(self, generation, gacha_id, pickup_revision=0, additions=None):
+        details, current = self.gacha_history(pickup_revision, additions)
         if generation != current:
             raise ExportError("STATISTICS_NOT_READY")
         if not self.store.image_slots.acquire(timeout=10):
@@ -319,7 +328,9 @@ class LocalSession(LoginSession):
             if self.draws_payload is not None and self.draws_revision == cache_revision:
                 return self.draws_payload, self.generation
             raw, generation = self.export, self.generation
-        data = builder.gacha_draws(raw, additions=additions) if additions else builder.gacha_draws(raw)
+        data = (
+            builder.gacha_draws(raw, additions=additions) if additions else builder.gacha_draws(raw)
+        )
         with self.lock:
             self.state()
             if generation != self.generation or not self.export:
@@ -547,6 +558,7 @@ class LocalSession(LoginSession):
             if cancelled():
                 return
             client = GameClient(self.profile, server)
+            client.counter_store = self._counter_store()
             if cancelled():
                 return
             user = client.authenticate_password(account, password, cancelled, request_verification)
@@ -657,7 +669,9 @@ class LocalSession(LoginSession):
                 self.clear()
                 self.server = server
 
-    def import_file(self, raw, server):
+    def import_file(self, raw, server, import_region=""):
+        if import_region not in ("", "CN", "JP", "TW"):
+            raise ExportError("STATISTICS_REGION_UNSUPPORTED")
         if server not in SERVERS:
             raise ExportError("SERVER_SELECTION_REQUIRED")
         if not raw or len(raw) > 16 * 1024 * 1024:
@@ -674,21 +688,29 @@ class LocalSession(LoginSession):
                 self.phase = "filtering_statistics"
                 generation, cancel = (self.generation, self.cancel)
             threading.Thread(
-                target=self._import, args=(raw, generation, cancel), daemon=True
+                target=self._import, args=(raw, generation, cancel, import_region), daemon=True
             ).start()
         except BaseException:
             self.store.import_slots.release()
             raise
 
-    def _import(self, raw, generation, cancel):
+    def _import(self, raw, generation, cancel, import_region=""):
         process = None
         try:
+            counters = self._counter_store()
+            groups = counters.snapshot()[1] if counters else None
             if self.store.importer is not None:
-                body, preview, original = self.store.importer(raw)
+                options = {"import_region": import_region} if import_region else {}
+                if groups:
+                    options["pickup_groups"] = groups
+                body, preview, original = self.store.importer(raw, **options)
                 raw = None
                 self._complete_import(body, preview, original, generation, cancel)
                 return
             env = os.environ.copy()
+            env["FGO_IMPORT_REGION"] = import_region
+            # Windows 子进程自行验证磁盘清单，只传目录，不传账号或分组表。
+            env["FGO_PICKUP_ROOT"] = str(counters.root.parent.resolve()) if groups else ""
             env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
             process = subprocess.Popen(
                 [sys.executable, "--import-worker"]

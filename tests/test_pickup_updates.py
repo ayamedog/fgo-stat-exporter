@@ -44,7 +44,7 @@ class Source:
     def publish(self, revision):
         self.calls.clear()
         self.files = {}
-        self.manifest = {"schema": "fgo_pickups.v1", "revision": revision, "files": {}}
+        self.manifest = {"schema": "fgo_pickups.v2", "revision": revision, "files": {}}
         for r, table in self.tables.items():
             raw = packed(table)
             digest = hashlib.sha256(raw).hexdigest()
@@ -54,7 +54,7 @@ class Source:
                 "bytes": len(raw),
                 "count": len(table["pools"]),
             }
-        self.files["master-latest.json"] = packed(self.manifest)
+        self.files["master-v2.json"] = packed(self.manifest)
 
     def fetch(self, name, limit, *, stop):
         self.calls.append(name)
@@ -70,7 +70,7 @@ def test_first_install_delta_check_restart_and_no_network_when_viewing(tmp_path)
     source, store = Source(), pickup.PickupStore(tmp_path)
     assert store.state()["pickup_status"] == "bundled"
     check(store, source)
-    assert source.calls == ["master-latest.json"]
+    assert source.calls == ["master-v2.json"]
     assert store.state()["pickup_counts"] == {"CN": 4130, "JP": 4426}
     assert not list(store.root.glob("*-*.json"))
     source.add("CN")
@@ -85,7 +85,7 @@ def test_first_install_delta_check_restart_and_no_network_when_viewing(tmp_path)
     assert restored.snapshot() == store.snapshot()
     assert source.calls == []
     check(restored, source)
-    assert source.calls == ["master-latest.json"]
+    assert source.calls == ["master-v2.json"]
     source.add("JP", ids=[2, 100100, 203200])
     source.publish(3)
     check(restored, source)
@@ -161,10 +161,10 @@ def test_atomic_reject_without_reverting_old_history(tmp_path, failure):
         source.manifest["files"]["JP"]["count"] += 1
     elif failure == "extra_path":
         source.manifest["files"]["CN"]["url"] = "https://bad.invalid/a"
-    source.files["master-latest.json"] = packed(source.manifest)
+    source.files["master-v2.json"] = packed(source.manifest)
     if failure == "duplicate":
-        source.files["master-latest.json"] = (
-            b'{"revision":3,' + source.files["master-latest.json"][1:]
+        source.files["master-v2.json"] = (
+            b'{"revision":3,' + source.files["master-v2.json"][1:]
         )
     if failure == "hash":
         key = next(k for k in source.files if k.endswith("-jp.json"))
@@ -199,7 +199,10 @@ def test_own_index_has_no_redirect_or_upstream_even_in_manual_mode(monkeypatch):
 
         monkeypatch.setattr(client, "_try_candidate", deny)
         monkeypatch.setattr(client, "_build_openers", lambda: [])
-        for name in ("master-latest.json", "a" * 20 + "/gacha-pickups-cn.json"):
+        for name in (
+            "master-latest.json", "master-v2.json", "master-tw.json", "master-counters.json",
+            "a" * 20 + "/gacha-pickups-cn.json", "b" * 20 + "/gacha-counters.json",
+        ):
             with pytest.raises(ExportError):
                 client.get_pickup(name, 512, stop=threading.Event())
             assert calls.pop() == PICKUP_BASE + name and not calls
@@ -509,3 +512,213 @@ def test_every_image_route_can_recover_on_next_attempt_without_changing_region(m
         "cdn.example.invalid",
     ]
     assert all("/CN/Items/6501." in url for url in calls)
+
+
+def test_lucky_bag_partial_then_published_for_each_region_without_program_update(tmp_path):
+    source, store = Source(), pickup.PickupStore(tmp_path)
+    for region in ("CN", "JP"):
+        source.add(region, ids=[9])
+        source.tables[region]["bags"][NEW] = []
+    source.publish(2)
+    check(store, source)
+    version, changes = store.snapshot()
+    assert version == 2
+    for region in ("CN", "JP"):
+        assert pickup.pickup_index(region, changes)["bags"][NEW] == []
+    source.tables["CN"]["bags"][NEW] = [203200]
+    source.publish(3)
+    check(store, source)
+    assert len(source.calls) == 2 and source.calls[-1].endswith("-cn.json")
+    version, changes = store.snapshot()
+    assert version == 3
+    assert pickup.pickup_index("CN", changes)["bags"][NEW] == [203200]
+    assert pickup.pickup_index("JP", changes)["bags"][NEW] == []
+    source.tables["JP"]["bags"][NEW] = [100100, 203200]
+    source.publish(4)
+    check(store, source)
+    assert len(source.calls) == 2 and source.calls[-1].endswith("-jp.json")
+    assert pickup.PickupStore(tmp_path).snapshot() == store.snapshot()
+    for v, bad in enumerate(([], [203200], [100100, 100100], [999991], [True]), 5):
+        source.tables["JP"]["bags"][NEW] = bad
+        source.publish(v)
+        check(store, source)
+        assert store.state()["pickup_status"] == "retained"
+        assert store.snapshot()[0] == 4
+    stored = pickup.PickupStore(tmp_path)
+    assert pickup.pickup_index("JP", stored.snapshot()[1])["bags"][NEW] == [100100, 203200]
+
+
+@pytest.mark.parametrize("error", ["omitted", "solo", "missing", "wrong_type", "invalid_order"])
+def test_invalid_bag_delta_keeps_last_good_generation(tmp_path, error):
+    source, store = Source(), pickup.PickupStore(tmp_path)
+    check(store, source)
+    source.add("CN", ids=[9])
+    idx = source.tables["CN"]
+    if error == "omitted":
+        idx.pop("bags")
+    if error == "solo":
+        idx["bags"]["5001138"] = [203200]
+        idx["bags"][NEW] = []
+    if error == "wrong_type":
+        idx["bags"][NEW] = "203200"
+    if error == "invalid_order":
+        idx["bags"][NEW] = [203200, 100100]
+    source.publish(2)
+    check(store, source)
+    assert store.state()["pickup_status"] == "retained" and store.snapshot()[0] == 1
+
+
+def test_cached_v1_is_readable_but_network_cannot_downgrade_v2(tmp_path):
+    source = Source()
+    old = pickup.PickupStore(tmp_path)
+    old.root.mkdir(parents=True, exist_ok=True)
+    source.add("CN")
+    for table in source.tables.values():
+        del table["bags"]
+    source.publish(2)
+    source.manifest["schema"] = "fgo_pickups.v1"
+    for region, spec in source.manifest["files"].items():
+        (old.root / f"{region}-{spec['sha256']}.json").write_bytes(packed(source.tables[region]))
+    (old.root / "active.json").write_bytes(packed(source.manifest))
+    store = pickup.PickupStore(tmp_path)
+    version, changes = store.snapshot()
+    assert version == 2 and changes["CN"]["pools"][NEW] == [1, 203200]
+    assert 302000 in pickup.pickup_index("CN", changes)["bags"]["5000552"]
+    replacement = Source()
+    replacement.add("CN")
+    replacement.publish(3)
+    check(store, replacement)
+    assert store.snapshot()[0] == 3
+    source.manifest["revision"] = 4
+    source.files["master-v2.json"] = packed(source.manifest)
+    check(store, source)
+    assert store.state()["pickup_status"] == "retained"
+    assert pickup.PickupStore(tmp_path).snapshot()[0] == 3
+
+
+def counter_source(groups, revision=1):
+    raw = packed(groups)
+    sha = hashlib.sha256(raw).hexdigest()
+    manifest = packed({
+        "schema": "fgo_pickups.counters.v1", "revision": revision,
+        "files": {"groups": {"bytes": len(raw), "sha256": sha,
+                            "count": sum(map(len, groups.values()))}},
+    })
+    return {"master-counters.json": manifest, f"{sha[:20]}/gacha-counters.json": raw}
+
+
+def test_counter_updates_cold_start_late_pool_and_offline(tmp_path):
+    from fgo_stat_core.features.report.gacha_pickups import _PICKUP_GROUPS
+
+    source = Source()
+    store = pickup.PickupStore(tmp_path)
+    groups = json.loads(packed(_PICKUP_GROUPS))
+    source.files = counter_source(groups)
+    check(store.counters, source)
+    assert source.calls == ["master-counters.json"]
+    assert store.counters.snapshot() == (1, {})
+    groups["JP"]["800003410"] = [203200, int(NEW)]
+    source.files = counter_source(groups, 2)
+    check(store.counters, source)
+    assert store.state()["counter_status"] == "retained"
+    assert store.counters.snapshot() == (1, {})
+    # 另一服同编号已有映射也不能启用，直到本服池号与目标都匹配。
+    source.add("CN")
+    source.publish(2)
+    check(store, source)
+    source.files = counter_source(groups, 2)
+    check(store.counters, source)
+    assert store.counters.snapshot() == (1, {})
+    source.add("JP")
+    source.publish(3)
+    check(store, source)
+    source.files = counter_source(groups, 2)
+    check(store.counters, source)
+    assert store.state()["counter_status"] == "updated"
+    revision, verified = store.counters.snapshot()
+    assert revision == 2 and verified["JP"][800003410] == (203200, int(NEW))
+    source.calls.clear()
+    check(store.counters, source)
+    assert source.calls == ["master-counters.json"]
+    assert store.state()["counter_status"] == "current"
+    assert pickup.PickupStore(tmp_path).counters.snapshot() == (revision, verified)
+
+    # 禁止同版本换内容、删历史、串服、截断和错误摘要。取消不应变成检查失败。
+    for rev in (1, 2, 3):
+        source.files = counter_source(_PICKUP_GROUPS, rev)
+        check(store.counters, source)
+        assert store.state()["counter_status"] == "retained"
+        assert store.counters.snapshot() == (revision, verified)
+    groups["CN"]["800003410"] = [203200, int(NEW)]
+    source.files = counter_source(groups, 4)
+    key = next(k for k in source.files if "/" in k)
+    source.files[key] += b"x"
+    check(store.counters, source)
+    assert store.counters.snapshot() == (revision, verified)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(ExportError, match="CANCELLED"):
+        store.counters.check(source.fetch, stop)
+    source.files = counter_source(groups, 4)
+    check(store.counters, source)
+    assert store.counters.snapshot()[0] == 4
+    (store.counters.root / "active.json").write_bytes(b"{}")
+    restored = pickup.PickupStore(tmp_path)
+    assert restored.state()["counter_status"] == "retained"
+    assert restored.counters.snapshot() == (revision, verified)
+
+
+@pytest.mark.parametrize("region", ["CN", "JP", "TW"])
+def test_new_group_reaches_android_and_windows_import(tmp_path, region):
+    import os
+    import subprocess
+    import sys
+
+    from fgo_local_exporter.mobile import bounded_import
+    from fgo_stat_core.features.report.gacha_pickups import _PICKUP_GROUPS
+
+    groups = json.loads(packed(_PICKUP_GROUPS))
+    occupied = {g for _, *ids in groups[region].values() for g in ids}
+    pools = json.loads(
+        (pickup._BUNDLE / f"gacha-pickups-{region.lower()}.json").read_bytes()
+    )["pools"]
+    group = 800003410
+    gid, sid = next((int(k), row[1]) for k, row in pools.items()
+                    if row[0] == 1 and int(k) not in occupied)
+    groups[region][str(group)] = [sid, gid]
+    source = Source()
+    source.files = counter_source(groups, 7)
+    store = pickup.PickupStore(tmp_path)
+    check(store.counters, source)
+    revision, verified = store.counters.snapshot()
+    assert revision == 7 and verified[region][group] == (sid, gid)
+    game = {"userId": 1, "name": "人工账户", "lv": 100, "createdAt": 1578000000,
+            "friendCode": "0" * (12 if region == "CN" else 9)}
+    if region == "TW":
+        game["rkchannel"] = 1000
+    body = packed({
+        "response": [{"nid": "login", "resCode": "00", "success": {}}],
+        "cache": {"serverTime": 1798732800, "replaced": {
+            "userGame": [game], "userSvt": [],
+            "userSvtCollection": [{"svtId": sid, "getNum": 2, "totalGetNum": 2, "status": 2}],
+            "userGacha": [{"gachaId": gid, "num": 11}],
+            "userGachaPickupCollateral": [{"userId": 1, "gachaPickupCollateralGroupId": group,
+                                           "type": 1, "rarity": 5, "getNum": 1, "stackLoseNum": 4}],
+        }},
+    })
+    old = bounded_import(body)[0]
+    safe, preview, original = bounded_import(body, pickup_groups=verified)
+    assert preview["region"] == region and b"pickupCopies" not in old
+    row = json.loads(safe)["cache"]["replaced"]["userSvtCollection"][0]
+    assert row["pickupCopies"] == 1 and row["pickupPoolIds"] == [gid]
+    assert b"Collateral" not in safe and b"stackLoseNum" not in safe
+    raw = subprocess.run(
+        [sys.executable, "-B", "-m", "fgo_local_exporter.import_worker"], input=body,
+        capture_output=True, check=True, timeout=20,
+        env={**os.environ, "FGO_PICKUP_ROOT": str(tmp_path), "FGO_IMPORT_REGION": ""},
+    ).stdout
+    assert raw[:1] == b"J"
+    start = 9 + int.from_bytes(raw[1:5], "big")
+    end = start + int.from_bytes(raw[5:9], "big")
+    assert json.loads(raw[start:end]) == json.loads(safe)
+    assert raw[end:] == original == body

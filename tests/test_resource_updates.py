@@ -621,8 +621,8 @@ def test_pickup_refresh_runs_even_with_no_master_change_and_master_failure(resou
             sha = hashlib.sha256(data).hexdigest()
             specs[reg] = {"sha256": sha, "bytes": len(data), "count": len(json.loads(data)["pools"])}
             lookup[f"{sha[:20]}/gacha-pickups-{reg.lower()}.json"] = data
-        lookup["master-latest.json"] = json.dumps(
-            {"schema": "fgo_pickups.v1", "revision": rev, "files": specs}
+        lookup["master-v2.json"] = json.dumps(
+            {"schema": "fgo_pickups.v2", "revision": rev, "files": specs}
         ).encode()
 
         def fetch(name, limit, *, stop):
@@ -636,10 +636,22 @@ def test_pickup_refresh_runs_even_with_no_master_change_and_master_failure(resou
     assert manager.state()["result"] == "current" and manager.version == version
     assert manager.current == current and manager.state()["pickup_status"] == "updated"
     assert manager.pickups.snapshot()[1]["CN"]["pools"] == {"88003641": [1, 203200]}
-    assert len(calls) == 2 and calls[-1].endswith("-cn.json")
+    assert len(calls) == 4
+    assert calls[-1] == "master-counters.json"
+    assert manager.state()["counter_status"] == "retained"
+    assert sorted(calls) == sorted(
+        [
+            "master-v2.json",
+            "master-tw.json",
+            "master-counters.json",
+            hashlib.sha256(original["CN"]).hexdigest()[:20] + "/gacha-pickups-cn.json",
+        ]
+    )
+    assert manager.state()["tw_pickup_status"] == "retained"
     calls.clear()
     assert checked(manager) == []
-    assert calls == ["master-latest.json"]
+    assert sorted(calls) == ["master-counters.json", "master-tw.json", "master-v2.json"]
+    calls.clear()
     publish(2, "JP", "88003641")
 
     def master_failed(*args, **kwargs):
@@ -649,6 +661,7 @@ def test_pickup_refresh_runs_even_with_no_master_change_and_master_failure(resou
     assert checked(manager) == []
     assert manager.state()["error"] == "RESOURCE_DOWNLOAD_FAILED"
     assert manager.state()["pickup_version"] == 2
+    assert calls[-1] == "master-counters.json"
     assert manager.pickups.snapshot()[1]["JP"]["pools"] == {"88003641": [1, 203200]}
     assert manager.version == version and manager.current == current
 

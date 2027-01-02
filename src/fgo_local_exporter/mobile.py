@@ -27,6 +27,55 @@ __all__ = ["MobileRuntime", "bounded_import", "sync_system_proxy"]
 _STATIC = Path(__file__).with_name("mobile_static")
 
 
+def _open_android_webp(stream, _filename):
+    """安卓的 Pillow 未带 libwebp。系统只解码像素，下载器仍负责校验和输出 PNG。"""
+    from android.graphics import Bitmap, BitmapFactory
+    from java.nio import ByteBuffer
+
+    from fgo_stat_core.contracts.models import CaptureError
+
+    raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        raise CaptureError("REPORT_IMAGE_TOO_LARGE")
+    options = BitmapFactory.Options()
+    options.inJustDecodeBounds = True
+    BitmapFactory.decodeByteArray(raw, 0, len(raw), options)
+    width, height = options.outWidth, options.outHeight
+    if options.outMimeType != "image/webp" or min(width, height) <= 0:
+        raise OSError("WEBP_DECODE_FAILED")
+    if width > 4096 or height > 4096 or width * height > 8_000_000:
+        raise CaptureError("REPORT_IMAGE_TOO_LARGE")
+
+    options.inJustDecodeBounds = False
+    options.inPreferredConfig = Bitmap.Config.ARGB_8888
+    options.inPremultiplied = False
+    bitmap = BitmapFactory.decodeByteArray(raw, 0, len(raw), options)
+    if bitmap is None:
+        raise OSError("WEBP_DECODE_FAILED")
+    try:
+        if bitmap.getConfig() != Bitmap.Config.ARGB_8888:
+            raise OSError("WEBP_DECODE_FAILED")
+        stride = bitmap.getRowBytes()
+        buffer = ByteBuffer.allocate(stride * height)
+        bitmap.copyPixelsToBuffer(buffer)
+        # 两个目标 ABI 的 ARGB_8888 在内存中均按 RGBA 排列，行尾可能有对齐字节。
+        return Image.frombytes(
+            "RGBA", (width, height), bytes(buffer.array()), "raw", "RGBA", stride, 1
+        )
+    finally:
+        bitmap.recycle()
+
+
+def _register_android_webp():
+    from PIL import WebPImagePlugin
+
+    if not WebPImagePlugin.SUPPORTED:
+        Image.register_open(
+            "WEBP", _open_android_webp,
+            lambda prefix: prefix[:4] == b"RIFF" and prefix[8:12] == b"WEBP",
+        )
+
+
 def sync_system_proxy(proxy_url=None):
     """将安卓系统 HTTP 代理同步到环境变量，供公开资源和图片下载使用。"""
     os.environ["NO_PROXY"] = "127.0.0.1,localhost"
@@ -68,11 +117,14 @@ def _packaged_engine_revision(raw):
         raise ExportError("REPORT_NOT_CONFIGURED") from None
 
 
-def bounded_import(raw):
+def bounded_import(raw, *, import_region="", pickup_groups=None):
     """安卓不启动解释器子进程，沿用解码器的体积、深度和条目上限。"""
     if not raw or len(raw) > 16 * 1024 * 1024:
         raise ExportError("INPUT_TOO_LARGE")
-    return prepare_capture(*decode_document(raw), allow_jp=True)
+    return prepare_capture(
+        *decode_document(raw), allow_jp=True, allow_tw=True, import_region=import_region,
+        pickup_groups=pickup_groups,
+    )
 
 
 class _SilentHandler(WSGIRequestHandler):
@@ -83,6 +135,7 @@ class _SilentHandler(WSGIRequestHandler):
 class MobileRuntime:
     def __init__(self, directory, bundle, profile=None, engine_manifest=None):
         logging.disable(logging.CRITICAL)
+        _register_android_webp()
         self._packaged_revision = _packaged_engine_revision(engine_manifest)
         self._root = Path(directory)
         self._bundle = Path(bundle)
@@ -180,6 +233,7 @@ class MobileRuntime:
             self._store.builder = DesktopReportBuilder(
                 self._config, packaged_revision=self._packaged_revision
             )
+            self._store.builder.pickup_store = getattr(self._resources, "pickups", None)
         self._resources.describe_images(cache, native)
 
     def _ready(self):

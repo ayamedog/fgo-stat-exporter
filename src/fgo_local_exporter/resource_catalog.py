@@ -72,7 +72,8 @@ def _is_mirror_url(url: str) -> bool:
         ))
         or bool(re.fullmatch(
             re.escape(routes.pickup_base)
-            + r"(?:master-latest|live-extra|[0-9a-f]{20}/gacha-pickups-(?:cn|jp))\.json",
+            + r"(?:master-latest|master-v2|master-tw|master-counters|live-extra|"
+            r"[0-9a-f]{20}/gacha-(?:pickups-(?:cn|jp|tw)|counters))\.json",
             url,
         ))
         or url in {routes.cdn_base + "master/atlas/" + path for path in _ATLAS_PATHS}
@@ -297,7 +298,11 @@ class PublicResourceClient:
         }
         routes = mirror_config.CURRENT
         if routes and url in (
-            routes.pickup_base + "master-latest.json", routes.pickup_base + "live-extra.json"
+            routes.pickup_base + "master-latest.json",
+            routes.pickup_base + "master-v2.json",
+            routes.pickup_base + "master-tw.json",
+            routes.pickup_base + "master-counters.json",
+            routes.pickup_base + "live-extra.json",
         ):
             headers["Cache-Control"] = "no-cache"
         try:

@@ -43,6 +43,20 @@ _ERRORS = {
 }
 
 
+def _qr_svg(value):
+    # 码面留四格白边。优先按整格像素显示，窄屏由样式等比缩小。
+    qr = qrcode.make(value, border=4, image_factory=qrcode.image.svg.SvgPathFillImage)
+    image = qr.get_image()
+    modules = qr.width + 2 * qr.border
+    side = str(modules * max(1, 315 // modules))
+    image.set("width", side)
+    image.set("height", side)
+    image.set("shape-rendering", "crispEdges")
+    buffer = io.BytesIO()
+    qr.save(buffer)
+    return buffer.getvalue()
+
+
 class LoginSession:
     def __init__(self, profile):
         self.lock = threading.RLock()
@@ -96,9 +110,13 @@ class LoginSession:
                 "download_ready": bool(self.original),
                 "remaining_seconds": max(0, int(self.expires - time.monotonic())),
                 "server": self.server,
-                "server_name": ("日服" if self.preview.get("region") == "JP" else "国服")
+                "server_name": (
+                    {"JP": "日服", "TW": "台服"}.get(self.preview.get("region"), "国服")
+                )
                 if self.preview and getattr(self, "source", "") == "file"
-                else SERVERS[self.server][0] if self.server else "",
+                else SERVERS[self.server][0]
+                if self.server
+                else "",
             }
 
     def start(self, server: str):
@@ -114,6 +132,10 @@ class LoginSession:
             self.phase = "generating"
             self.server = server
         threading.Thread(target=self._run, args=(generation, cancel, server), daemon=True).start()
+
+    def _counter_store(self):
+        builder = getattr(getattr(self, "store", None), "builder", None)
+        return getattr(getattr(builder, "pickup_store", None), "counters", None)
 
     def _run(self, generation, cancel, server):
         user = {}
@@ -131,17 +153,16 @@ class LoginSession:
 
         try:
             client = GameClient(self.profile, server)
+            client.counter_store = self._counter_store()
             ticket, value = client.generate()
-            qr = qrcode.make(value, image_factory=qrcode.image.svg.SvgPathImage)
-            buffer = io.BytesIO()
-            qr.save(buffer)
+            svg = _qr_svg(value)
             with self.lock:
                 if cancelled():
                     return
-                self.svg = buffer.getvalue()
+                self.svg = svg
                 self.phase = "waiting_scan"
                 self.expires = time.monotonic() + 180
-            del value, qr, buffer
+            del value, svg
             while not cancelled() and time.monotonic() < self.expires:
                 try:
                     phase, user = client.poll(ticket)

@@ -12,6 +12,7 @@ import types
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from prepare_android import check_required_fonts_and_native_resources
 from PyInstaller.archive.readers import CArchiveReader
 from release_parts.release_guard import require_source_free_release
 from release_parts.runtime import APP_MODULES, CORE_DATA, CORE_MODULES, STATIC_FILES
@@ -81,6 +82,8 @@ def review_authorized_0415(build, executable):
 def _review(build, executable):
     build = build.resolve(strict=True)
     audit = json.loads((build / "build-audit.json").read_bytes())
+    # 在线更新目录不包含随包提供的助战图层和字体。两端发布须用同一份资源契约。
+    check_required_fonts_and_native_resources(audit["resources"])
     sources = ["run_desktop.py"]
     sources += ["src/fgo_local_exporter/" + n + ".py" for n in APP_MODULES]
     sources += ["src/fgo_local_exporter/" + n for n in STATIC_FILES]

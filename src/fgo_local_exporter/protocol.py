@@ -255,6 +255,7 @@ class GameClient:
         self.profile = profile
         self.server = server
         self.game_url = SERVERS[server][1]
+        self.counter_store = None
         # 优先直连官方接口避免无关代理触发风控；直连不通时再回退系统代理。
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._prefer_proxy = False
@@ -589,7 +590,8 @@ class GameClient:
             params.clear()
             login.clear()
             stage("filtering_statistics")
-            return prepare_capture(root, document)
+            groups = self.counter_store.snapshot()[1] if self.counter_store else None
+            return prepare_capture(root, document, pickup_groups=groups)
         except ExportError:
             raise
         except (KeyError, TypeError, ValueError):

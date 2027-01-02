@@ -60,6 +60,18 @@ def synthetic_zip(entries):
     return data.getvalue()
 
 
+def synthetic_version(names):
+    files = {
+        name: {
+            "filename": name,
+            "size": 2,
+            "hash": hashlib.md5(b"{}", usedforsecurity=False).hexdigest(),
+        }
+        for name in names if name not in {"version.json", "live-extra.json"}
+    }
+    return json.dumps({"timestamp": 1, "files": files}, sort_keys=True).encode()
+
+
 def synthetic_public_resources():
     raw = b"{}"
     singles = {
@@ -91,10 +103,16 @@ def synthetic_public_resources():
     for group, names in groups.items():
         for name in names:
             resources[group + "/" + name] = raw
+        if group == "data":
+            resources["data/version.json"] = synthetic_version(names)
         resources[group + "/SOURCE_MANIFEST.json"] = json.dumps(
             {
                 "files": [
-                    {"filename": name, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+                    {
+                        "filename": name,
+                        "sha256": hashlib.sha256(resources[group + "/" + name]).hexdigest(),
+                        "bytes": len(resources[group + "/" + name]),
+                    }
                     for name in sorted(names)
                 ]
             }
@@ -260,6 +278,45 @@ def test_public_resource_allowlist_cannot_be_expanded_by_editing_manifest(
         reviewer._review_public_resources(
             tmp_path, {name: reviewer.digest(value) for name, value in resources.items()}
         )
+
+
+def test_android_mirror_checks_every_shard_and_live_revision(reviewer):
+    resources = synthetic_public_resources()
+    names = {p[5:] for p in resources if p.startswith("data/")} - {"SOURCE_MANIFEST.json"}
+    names.update({"mappingData.2.json", "mappingData.3.json", "live-extra.json"})
+    version = synthetic_version(names)
+    resources["data/version.json"] = version
+    for i in (2, 3):
+        resources[f"data/mappingData.{i}.json"] = b"{}"
+    live = {
+        "schema": "fgo_live.v1",
+        "version": reviewer.digest(version),
+        "revision": 1,
+        "regions": {
+            reg: {"servants": [], "items": [], "released": [], "obtains": {}}
+            for reg in ("CN", "JP")
+        },
+    }
+    resources["data/live-extra.json"] = json.dumps(live).encode()
+    reviewer._verify_data_files(resources, names)
+    mirror = names - {"mappingData.1.json"}
+    del resources["data/mappingData.1.json"]
+    reviewer._verify_data_files(resources, mirror)
+    for bad in (
+        mirror - {"mappingData.2.json"},
+        mirror - {"mappingData.3.json"},
+        mirror - {"servants.1.json"},
+        mirror | {"extra.json"},
+    ):
+        with pytest.raises(reviewer.AuditError, match="PUBLIC_RESOURCE_MISMATCH"):
+            reviewer._verify_data_files(resources, bad)
+    for name, replacement in (
+        ("data/mappingData.2.json", b"[]"),
+        ("data/live-extra.json", json.dumps(dict(live, version="0" * 64)).encode()),
+        ("data/live-extra.json", json.dumps(dict(live, regions={})).encode()),
+    ):
+        with pytest.raises(reviewer.AuditError, match="PUBLIC_RESOURCE_MISMATCH"):
+            reviewer._verify_data_files({**resources, name: replacement}, mirror)
 
 
 def test_nested_public_resource_secret_is_rejected_before_zip_packaging(reviewer, tmp_path):
@@ -460,6 +517,56 @@ def test_android_metadata_allows_only_implied_legacy_read_permission(reviewer, m
     )
     assert not inspect(badging, altered)
 
+    access = "android.permission.ACCESS_NETWORK_STATE"
+    network_badging = f"uses-permission: name='{access}'\n"
+    network_xml = (
+        "    E: uses-permission (line=13)\n"
+        f'      A: android:name(0x01010003)="{access}" (Raw: "{access}")\n'
+    )
+    with_network = xml.replace("    E: application", network_xml + "    E: application")
+    assert not inspect(badging + network_badging, with_network)
+    for code, name in (
+        ("20", "0.4.17"), ("28", "0.5.2"), ("29", "0.5.3"), ("30", "0.5.4"), ("31", "0.5.5"),
+        ("32", "0.5.6"),
+    ):
+        current = badging.replace("versionCode='18'", f"versionCode='{code}'").replace(
+            "0.4.15", name
+        )
+        expected.update(version_code=code, version_name=name)
+        assert not inspect(current, xml)
+        expected["permissions"] = reviewer._declared_permissions(code)
+        assert inspect(current + network_badging, with_network)
+        assert not inspect(current, xml)
+        assert not inspect(current, with_network)
+        assert not inspect(current + network_badging, xml)
+        assert not inspect(current + network_badging * 2, with_network + network_xml)
+        assert not inspect(current + network_badging, with_network.replace("0x1c", "0x1d"))
+        assert not inspect(current + network_badging, with_network.replace(access, "CAMERA"))
+        expected["permissions"] = expected["permissions"][1:]
+
+
+def test_review_permissions_match_current_application_manifest(reviewer):
+    import re
+    import xml.etree.ElementTree as ET
+
+    app = reviewer.ROOT / "android/app"
+    gradle = (app / "build.gradle").read_text("utf8")
+    version = re.findall(r"(?m)^\s*versionCode\s+([0-9]+)\s*$", gradle)
+    assert len(version) == 1
+    root = ET.parse(app / "src/main/AndroidManifest.xml").getroot()
+    android = "{http://schemas.android.com/apk/res/android}"
+    nodes = [node for node in root if node.tag.startswith("uses-permission")]
+    assert sorted(node.attrib[android + "name"] for node in nodes) == (
+        reviewer._declared_permissions(version[0])
+    )
+    for node in nodes:
+        assert node.tag == "uses-permission"
+        name = node.attrib[android + "name"]
+        attrs = {android + "name": name}
+        if name == "android.permission.WRITE_EXTERNAL_STORAGE":
+            attrs[android + "maxSdkVersion"] = "28"
+        assert node.attrib == attrs
+
 
 def test_source_probe_allows_only_verified_report_css_constant(reviewer, tmp_path, monkeypatch):
     import importlib.util
@@ -519,6 +626,68 @@ def test_zipimport_marker_exception_cannot_hide_a_real_archive(reviewer, monkeyp
     assert zipfile.is_zipfile(io.BytesIO(with_extra_archive))
     with pytest.raises(reviewer.AuditError, match="PYC_TRAILING_DATA"):
         reviewer._verified_zipimport_marker(with_extra_archive, path)
+
+
+def test_runtime_index_data_is_not_a_general_source_exception(reviewer, tmp_path):
+    prepare = importlib.import_module("prepare_android")
+    base = tmp_path / "python"
+    prefix = reviewer.APP_ARCHIVE + "!/"
+    source = reviewer.ROOT / "src"
+    sources = reviewer._source_maps()
+    for key in (*reviewer._PICKUP_FILES.values(), "fgo_local_exporter/ui/career/draws-stats.js"):
+        path = base / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((source / key).read_bytes())
+    for key in (reviewer._PUBLIC_BANNERS, reviewer._PICKUP_MODULE):
+        path = base / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(prepare.compile_release(sources[key].read_bytes()))
+    for key in (
+        *reviewer._PICKUP_FILES.values(), reviewer._PUBLIC_BANNERS, reviewer._PICKUP_MODULE
+    ):
+        raw = (base / key).read_bytes()
+        spans = reviewer._verified_data_spans(raw, prefix + key, tmp_path, sources)
+        assert len(spans) == (2 if key == reviewer._PICKUP_MODULE else 1)
+        if key == reviewer._PICKUP_MODULE:
+            # 兑换表编译为整数和元组。全库源码检查仍只认可原来的两段公开索引。
+            reviewer._scan_source(raw, reviewer._project_probes(), data_spans=spans)
+        probes = {raw[start + 80:start + 336] for start, _ in spans}
+        reviewer._scan_source(raw, probes, data_spans=spans)
+        with pytest.raises(reviewer.AuditError, match="PROJECT_SOURCE_FOUND"):
+            reviewer._scan_source(raw + next(iter(probes)), probes, data_spans=spans)
+        with pytest.raises(reviewer.AuditError, match="APP_CONTENT_MISMATCH"):
+            reviewer._verified_data_spans(raw + b"extra", prefix + key, tmp_path, sources)
+        assert not reviewer._verified_data_spans(raw, "unreviewed!/" + key, tmp_path, sources)
+    cn = base / reviewer._PICKUP_FILES["CN"]
+    doc = json.loads(cn.read_bytes())
+    doc["bags"][next(iter(doc["bags"]))] = [1]
+    cn.write_bytes(json.dumps(doc).encode())
+    name = reviewer._PICKUP_MODULE
+    with pytest.raises(reviewer.AuditError, match="PICKUP_INDEX_MISMATCH"):
+        reviewer._verified_data_spans((base / name).read_bytes(), prefix + name, tmp_path, sources)
+    doc["pools"].pop(next(iter(doc["pools"])))
+    cn.write_bytes(json.dumps(doc).encode())
+    with pytest.raises(reviewer.AuditError, match="PICKUP_INDEX_MISMATCH"):
+        reviewer._public_pickup_tables(base)
+
+
+def test_only_checked_v2_signing_block_can_have_exact_zero_page_padding(reviewer):
+    check = reviewer._verify_archive_end
+    signed = {"7109871a": {}, "42726577": {}}
+    raw = b"x" * 2568 + bytes(1528)
+    check(raw, 2568, 4096, 8192, 0, signed)
+    check(raw, 2568, 2568, 6664, 0, signed)
+    for args in (
+        (raw[:-1] + b"x", 2568, 4096, 8192, 0, signed),
+        (raw, 2568, 4095, 8191, 0, signed),
+        (raw, 2568, 4096, 8192, 1, signed),
+        (raw, 2568, 4096, 8192, 0, {}),
+        (raw, 2568, 4096, 8192, 0, {"7109871a": {}}),
+        (raw + bytes(4096), 2568, 8192, 12288, 0, signed),
+        (raw, 2568, 4096, 8193, 0, signed),
+    ):
+        with pytest.raises(reviewer.AuditError, match="ZIP_UNREVIEWED_GAP"):
+            check(*args)
 
 
 def test_zip_extras_allow_only_exact_zero_alignment_padding(reviewer):
@@ -763,3 +932,69 @@ def test_complete_synthetic_review_cannot_expand_staging_scope(reviewer, tmp_pat
     arguments["trusted"] = write_manifest()
     with pytest.raises(RuntimeError, match="STAGE_SCOPE_INVALID"):
         reviewer.review(apk_path, prepared, **arguments)
+
+
+def test_taiwan_asset_only_shares_verified_numeric_spans(reviewer, tmp_path):
+    name = reviewer._TW_PICKUP_FILE
+    full = reviewer.APP_ARCHIVE + "!/" + name
+    raw = (reviewer.ROOT / "src" / name).read_bytes()
+    path = tmp_path / "python" / name
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    spans = reviewer._verified_data_spans(raw, full, tmp_path, {})
+    assert len(spans) == 2 and not reviewer._verified_data_spans(
+        raw, "other!/" + name, tmp_path, {}
+    )
+    doc = json.loads(raw)
+    for (start, end), field in zip(spans, ("pools", "bags"), strict=True):
+        assert 0 < start < end < len(raw)
+        assert json.loads(raw[start:end]) == doc[field]
+    reviewer._scan_private_patterns(raw)
+    probes = reviewer._project_probes()
+    reviewer._scan_source(raw, probes, data_spans=spans)
+    for field in ("meta", "svts", "tw"):
+        other = json.dumps(doc[field], separators=(",", ":"), ensure_ascii=False).encode()
+        with pytest.raises(reviewer.AuditError, match="PROJECT_SOURCE_FOUND"):
+            reviewer._scan_source(raw, {other[:256]}, data_spans=spans)
+    with pytest.raises(reviewer.AuditError, match="APP_CONTENT_MISMATCH"):
+        reviewer._verified_data_spans(raw + b" ", full, tmp_path, {})
+    doc["pools"]["5001138"] = [1, 100100]
+    changed = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+    path.write_bytes(changed)
+    with pytest.raises(reviewer.AuditError, match="PICKUP_INDEX_MISMATCH"):
+        reviewer._verified_data_spans(changed, full, tmp_path, {})
+
+
+def test_delivery_names_match_reviewed_bytes(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    verify = importlib.import_module("release_parts.delivery").verify_pair
+    monkeypatch.chdir(tmp_path)
+    target = Path("delivery")
+    target.mkdir()
+    sources = {"exe": Path("app.exe"), "apk": Path("app.apk")}
+    for ext, path in sources.items():
+        path.write_bytes(ext.encode())
+        (target / f"FGO抓包软件-1.{ext}").write_bytes(path.read_bytes())
+    reviews = {"desktop_review": Path("desktop.json"), "android_review": Path("android.json")}
+    reviews["desktop_review"].write_text(json.dumps({"sha256": hashlib.sha256(b"exe").hexdigest()}))
+    reviews["android_review"].write_text(
+        json.dumps({"apk_sha256": hashlib.sha256(b"apk").hexdigest()})
+    )
+    if not str(tmp_path).isascii():
+        with pytest.raises(ValueError, match="APK_AUDIT_PATH"):
+            verify(target, "1", **sources, **reviews)
+        return
+    verify(target, "1", **sources, **reviews)
+    with pytest.raises(ValueError, match="APK_AUDIT_PATH"):
+        verify(target, "1", exe=sources["exe"], apk=target / "FGO抓包软件-1.apk", **reviews)
+    extra = target / "unexpected"
+    extra.touch()
+    with pytest.raises(ValueError, match="DELIVERY_FILES"):
+        verify(target, "1", **sources, **reviews)
+    extra.unlink()
+    for path in [*sources.values(), *target.iterdir()]:
+        original = path.read_bytes()
+        path.write_bytes(b"altered")
+        with pytest.raises(ValueError, match="DELIVERY_HASH"):
+            verify(target, "1", **sources, **reviews)
+        path.write_bytes(original)

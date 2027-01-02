@@ -114,7 +114,8 @@ def rankings(r: dict[str, Any], asset_dir: Path, demo: bool) -> str:
         return base.MISSING
     panels = []
     japanese = r["metadata"].get("region") == "JP"
-    prefix = "jp-" if japanese else ""
+    taiwan = r["metadata"].get("region") == "TW"
+    prefix = "tw-" if taiwan else "jp-" if japanese else ""
     timezone = ZoneInfo(r["metadata"].get("timezone", "Asia/Shanghai"))
     for key, title in [
         ("selected_pool_year", f"{r['metadata']['selected_year']} 年卡池"),
@@ -135,6 +136,7 @@ def rankings(r: dict[str, Any], asset_dir: Path, demo: bool) -> str:
             ]
             banner_file = next(
                 (x for x in candidates if (asset_dir / x).is_file()),
+                "banner-tw-unavailable.png" if taiwan else
                 "banner-jp-unavailable.png" if japanese else "banner-permanent-fallback.png",
             )
             fallback = banner_file == "banner-permanent-fallback.png"
@@ -151,7 +153,7 @@ def rankings(r: dict[str, Any], asset_dir: Path, demo: bool) -> str:
                 banner_file,
                 asset_dir,
                 "",
-                ("常驻池兜底示意" if fallback else name + ("日服" if japanese else "国服") + "卡池横幅"),
+                ("常驻池兜底示意" if fallback else name + ("台服" if taiwan else "日服" if japanese else "国服") + "卡池横幅"),
             )
             rows += f"""<div class="banner-rank"><div class="banner-frame"><span class="rank-sticker">0{i + 1}</span>{banner}</div><div class="banner-meta"><h4>{e(short)}</h4>{fallback_label}<p>{dates}</p><div class="banner-count number">{num(a["cumulative_pulls"])}<small>抽</small></div></div></div>"""
         if not rows:
@@ -481,6 +483,9 @@ def build(
     )
     if r["metadata"].get("region") == "JP":
         t = t.replace("Asia/Shanghai", "Asia/Tokyo").replace("年份按国服时区划分", "年份按日服时区划分")
+    if r["metadata"].get("region") == "TW":
+        t = t.replace("Asia/Shanghai", "Asia/Taipei").replace("年份按国服时区划分", "年份按台服时区划分")
+        t = t.replace("FGO CN ", "FGO TW ").replace("FGO / CN ", "FGO / TW ")
     if not demo:
         t = (
             t.replace("DEMO · 演示数据", "ACCOUNT · 统计快照")

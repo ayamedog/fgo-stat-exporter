@@ -364,10 +364,15 @@ class ResourceManager:
                         else None
                     )
                 # 独立于主表版本。即使字典未变、版本检查失败，也能及时取得已核实的新归属。
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     pickup_check = pool.submit(self.pickups.check, self.client.get_pickup, stop)
-                    catalog = discover_catalog(self.client, stop)
-                    pickup_check.result()
+                    tw_check = pool.submit(self.pickups.taiwan.check, self.client.get_pickup, stop)
+                    try:
+                        catalog = discover_catalog(self.client, stop)
+                    finally:
+                        pickup_check.result()
+                        tw_check.result()
+                        self.pickups.counters.check(self.client.get_pickup, stop)
             else:
                 catalog = discover_catalog(self.client, stop) if update else None
             manifest = catalog.manifest if catalog else json.loads(json.dumps(self.manifest))

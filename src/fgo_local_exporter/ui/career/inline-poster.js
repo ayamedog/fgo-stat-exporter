@@ -271,7 +271,7 @@
 
   function preloadScenes(region, style = selectedStyle) {
     const baseList = STYLE_SCENES[style] || STYLE_SCENES.chaldea;
-    const names = [...baseList, region === "JP" ? "story-banner-jp" : "story-banner-cn"];
+    const names = region === "TW" ? [...baseList] : [...baseList, region === "JP" ? "story-banner-jp" : "story-banner-cn"];
     return Promise.allSettled(names.map(loadSceneImage));
   }
 
@@ -1043,7 +1043,7 @@
 
   async function savePng() {
     if (!currentCanvas) return;
-    const regionTag = cachedData?.region === "JP" ? "jp" : "cn";
+    const regionTag = cachedData?.region === "TW" ? "tw" : cachedData?.region === "JP" ? "jp" : "cn";
     const safeStyle = (selectedStyle || "newspaper").replace(/[^a-z0-9-]/gi, "").toLowerCase();
     const fname = `fgo-${regionTag}-poster-${safeStyle}.png`;
     if (typeof window.fgoDesktopSavePoster === "function") {
@@ -1063,7 +1063,7 @@
       const a = document.createElement("a");
       a.href = saveUrl;
       const label = STYLES.find(s => s.id === selectedStyle)?.label || selectedStyle;
-      a.download = (cachedData?.region === "JP" ? "日服" : "国服") + "-FGO统计长图-" + label + ".png";
+      a.download = (cachedData?.region === "TW" ? "台服" : cachedData?.region === "JP" ? "日服" : "国服") + "-FGO统计长图-" + label + ".png";
       document.body.append(a); a.click(); a.remove();
     }, "image/png");
   }

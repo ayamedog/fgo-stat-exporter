@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -18,8 +21,26 @@ from fgo_local_exporter.resource_catalog import PublicResourceClient, validate_u
 pytestmark = pytest.mark.usefixtures("mirror_services")
 
 
+def test_release_versions_match_the_cli_lockfile_and_android():
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
+    locked = tomllib.loads((root / "uv.lock").read_text("utf-8"))["package"]
+    gradle = (root / "android/app/build.gradle").read_text("utf-8")
+    assert __version__ == project["version"] == "0.5.6"
+    assert [p["version"] for p in locked if p["name"] == project["name"]] == [__version__]
+    assert re.findall(r"(?m)^\s*versionName '([^']+)'\s*$", gradle) == [__version__]
+    assert re.findall(r"(?m)^\s*versionCode (\d+)\s*$", gradle) == ["32"]
+
+
+@pytest.mark.parametrize("doc", ["DESKTOP.md", "ANDROID_USER.md", "ANDROID.md", "README.md"])
+def test_client_import_help_covers_all_file_regions(doc):
+    text = (Path(__file__).parents[1] / doc).read_text("utf-8")
+    assert "国服、日服、台服" in text and "台服仅支持文件导入" in text
+    assert "手动选择" in text and "自动识别" in text
+    assert "国服、日服登录响应" not in text
+
+
 def test_version_comparison_and_quark_only_sanitization():
-    assert __version__ == "0.5.1"
     assert parse_version("0.5") == (0, 5, 0)
     assert parse_version("v0.5.1") == (0, 5, 1)
     assert is_newer_version("0.4.21", "0.5.0") is True
